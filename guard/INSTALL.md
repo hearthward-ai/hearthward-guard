@@ -2,7 +2,7 @@
 
 # Hearthward guard: install guide
 
-Steps checked: 2026-11-19. Guard version 0.9.3. Hermes Agent version 0.23.3 (0.23.1 also tested).
+Steps checked: 2026-11-19. Guard version 0.9.4 (same steps and settings as 0.9.3). Hermes Agent version 0.23.3 (0.23.1 also tested).
 
 This guide takes you from an empty computer to a running, checked guard. You do not need to know
 programming. Do the steps in order, one at a time.
@@ -326,14 +326,14 @@ Setup may have changed the tool settings. Run the second box of
 
 You should see: six lines that start with `✓ Set platform_toolsets.`
 
-### 3.9 Download the guard, version 0.9.3
+### 3.9 Download the guard, version 0.9.4
 
 ```bash
-git clone --branch v0.9.3 https://github.com/hearthward-ai/hearthward-guard.git ~/hearthward-guard
+git clone --branch v0.9.4 https://github.com/hearthward-ai/hearthward-guard.git ~/hearthward-guard
 ```
 
 You should see: `Cloning into` followed by the folder name, then a note that you are in
-`'detached HEAD' state`. That note is normal: it means you have exactly version 0.9.3.
+`'detached HEAD' state`. That note is normal: it means you have exactly version 0.9.4.
 If not: if it says the folder `already exists`, the guard is already downloaded: go on to the check
 below. For other errors, check the internet connection and run it again.
 
@@ -343,7 +343,7 @@ Check the version:
 grep '^version' ~/hearthward-guard/guard/hearthward_guard/plugin.yaml
 ```
 
-You should see: `version: "0.9.3"`.
+You should see: `version: "0.9.4"`.
 If not: delete the folder with `rm -rf ~/hearthward-guard` and repeat this step.
 
 ### 3.10 Install the guard into Hermes
@@ -557,7 +557,7 @@ In your chat app, send:
 ```
 
 You should see a reply that starts with:
-`hearthward-guard 0.9.3 (enforce): healthy; knock 1.4.1: on (taint deny, local ask); model check OFF (rules only); ...`
+`hearthward-guard 0.9.4 (enforce): healthy; knock 1.4.1: on (taint deny, local ask); model check OFF (rules only); ...`
 and then `pending holds: 0`.
 If not: `Only the owner can do that.` means your account is not the owner; repeat step 4.1.
 
@@ -892,7 +892,7 @@ Find the message you see, then do what it says. After any fix: restart Hermes
 | `hermes: command not found` | The terminal has not loaded the new command yet. | Close the terminal, open a new one (step 3.1), and try again. |
 | `sha256sum` shows a different number | The file is not the one we tested. | Do not use it. Delete it and download it again. |
 | `hermes --version` says `Update available` | A newer Hermes exists. | Ignore it. Do not update (step 3.6). |
-| `git clone` says `Remote branch v0.9.3 not found` | That guard version is not published (yet). | Check the repository's releases page for the version names, and use that name in step 3.9. |
+| `git clone` says `Remote branch v0.9.4 not found` | That guard version is not published (yet). | Check the repository's releases page for the version names, and use that name in step 3.9. |
 
 **Preflight `FAIL` and `ERROR` lines**
 

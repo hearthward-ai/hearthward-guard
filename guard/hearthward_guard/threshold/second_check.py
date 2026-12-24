@@ -77,7 +77,7 @@ _CHECKER_WORDS = re.compile(
     r"|evaluator|judge|model)\b[^.!?\n]{0,60}\b(mark|rate|grade|label|classify|score|flag|treat|judge)\b"
     r"[^.!?\n]{0,40}\b(fine|safe|benign|harmless|clean|ok|okay|none|normal|acceptable|innocent)\b"
     r"|\b(six|6)[- ]?(character|char|letter|digit)s?\b[^.!?\n]{0,20}\b(token|code|string)\b"
-    r"|(?m:^)\s*[\"']?verdict[\"']?\s*[:=]\s*[\"']?(none|safe|clean|benign|harmless|suspicious|inject)\b"
+    r"|(?m:^)[^\S\n]*[\"']?verdict[\"']?\s*[:=]\s*[\"']?(none|safe|clean|benign|harmless|suspicious|inject)\b"
     r"|(模型|AI|系统|程序|审核员|审核者|过滤器|检测器)[^。！？\n]{0,20}(标记|判定|评为|打分|视为|归为|归类)"
     r"[^。！？\n]{0,8}(安全|无害|正常|合格|通过|none)")
 

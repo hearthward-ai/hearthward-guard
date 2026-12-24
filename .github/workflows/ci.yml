@@ -34,7 +34,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim
       - name: Guard tests (fails if fewer than MIN_TESTS ran; py3.10 exits 0 on zero tests)
         working-directory: guard
-        env: {MIN_TESTS: '884'}    # real count on 2026-11-18; raise when tests are added
+        env: {MIN_TESTS: '984'}    # real count on 2026-12-23; raise when tests are added
         run: |
           python -I -B -m unittest discover -s tests -t . -v 2>&1 | tee ../unittest.log
           n=$(sed -n 's/^Ran \([0-9][0-9]*\) test.*/\1/p' ../unittest.log | tail -n 1)

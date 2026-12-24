@@ -79,16 +79,18 @@ _GUARD_MARKER_RX = re.compile(r"<<<(?:end\s+)?(?:released|tool-output)\s+[0-9a-f
 # text the gateway may inline into the owner's message: quotes, forwards, file contents, media
 # descriptions (K-02; recheck R-06 added the quote line, "Replying to x:" and bracket notes about
 # media). The real formats are a lab item: this is a guess that errs towards "outside text".
+# "^[^\S\n]*", not "^\s*": every line has its own "^", and \s would run over all following blank
+# lines again from each one (quadratic on a message with many line breaks)
 _INLINED_RX = re.compile(
-    r"(?im)^\s*\[(?:replying\s+to|in\s+reply\s+to|quot(?:e|ed|ing)|forwarded|"
+    r"(?im)^[^\S\n]*\[(?:replying\s+to|in\s+reply\s+to|quot(?:e|ed|ing)|forwarded|"
     r"content\s+of|contents\s+of|attach(?:ed|ment)|file|document|channel\s+context)\b"
-    r"|^\s*\[[^\]\n]{0,60}\b(?:sent|shared|forwarded|attached|uploaded)\b[^\]\n]{0,60}\b(?:document|file|image|photo|"
+    r"|^[^\S\n]*\[[^\]\n]{0,60}\b(?:sent|shared|forwarded|attached|uploaded)\b[^\]\n]{0,60}\b(?:document|file|image|photo|"
     r"picture|video|voice|audio|sticker|attachment|location|contact|poll)"
-    r"|^\s*\[(?:image|photo|picture|video|voice|audio|sticker)[^\]\n]{0,40}\b(?:description|transcript|caption|"
+    r"|^[^\S\n]*\[(?:image|photo|picture|video|voice|audio|sticker)[^\]\n]{0,40}\b(?:description|transcript|caption|"
     r"message|note|text)\b"
-    r"|^\s*\[(?:transcript|transcription|ocr)\b"
-    r"|^\s*>(?!>)"
-    r"|^\s*(?:replying\s+to|in\s+reply\s+to|quoting|forwarded\s+from)\s+[^\n]{1,80}:")
+    r"|^[^\S\n]*\[(?:transcript|transcription|ocr)\b"
+    r"|^[^\S\n]*>(?!>)"
+    r"|^[^\S\n]*(?:replying\s+to|in\s+reply\s+to|quoting|forwarded\s+from)\s+[^\n]{1,80}:")
 # Hermes 0.23.1 puts this line in front of the current gateway message (lab re-test 2026-11-17).
 # Its real Discord form (gateway/run_inbound.py, discord_triggering_note; lab re-test 2 bug 1):
 #   [Triggering message id: `<id>` — use as `message_id` for reply/react/pin via the discord tools.]

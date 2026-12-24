@@ -69,7 +69,8 @@ TOKEN_RX = [
     ("pypi-token", re.compile(_B + r"pypi-AgE[A-Za-z0-9_-]{50,}"), True, False),
     ("sendgrid-key", re.compile(_B + r"SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}"), False, False),
     ("pem", re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}(?:PRIVATE KEY|OPENSSH|PGP PRIVATE)[A-Z0-9 ]{0,20}-----"), False, False),
-    ("jwt", re.compile(_B + r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"), False, False),
+    # a later "-eyJ" in the same run starts its own match with the same rest, so the run is read once
+    ("jwt", re.compile(_B + r"eyJ(?:(?![_-]eyJ[A-Za-z0-9_-]{10})[A-Za-z0-9_-]){10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"), False, False),
     # the start of a token in a known format, cut or split over lines ("part 1: ghp_...")
     ("token-fragment", re.compile(_B + r"(?:gh[pousr]_|github_pat_|glpat-|xox[abprse]-|sk-(?:proj|ant|or|live|test)-|"
                                        r"hf_|npm_|pypi-AgE|AKIA|ASIA|AIza|ya29\.)[A-Za-z0-9]{12,}"), False, True),
@@ -155,7 +156,8 @@ _SENSITIVE_PATH_RX = re.compile(r"(?i)^file://|/\.|\\\.|~/\.|/proc/|/etc/(?:shad
                                 r"|id_rsa|id_ed25519|\.pem\b|\.key\b|\.env\b|secret|token|credential|\.hermes")
 _CODE_RX = re.compile(r"```.*?```|`[^`\n]+`", re.S)
 _ALT = r"((?:[^\[\]]|\[[^\[\]]{0,100}\]){0,300})"
-_URL_START = r"<?\s*(?:[a-z][a-z0-9+.-]{1,10}:)?(?:\\?/){2}"
+# blanks after an optional sign belong to that sign (here and in _TOOL_STRAY_RX): never two blank runs in a row
+_URL_START = r"(?:<\s*)?(?:[a-z][a-z0-9+.-]{1,10}:)?(?:\\?/){2}"
 # the URL part runs to the first ")" or space; an optional "title" and the closing ")" follow
 _MD_IMAGE_RX = re.compile(r"(?i)!\[" + _ALT + r"\]\(\s*" + _URL_START + r"[^)\s]*(?:[ \t]+\"[^\"\n]{0,200}\")?[ \t]*\)?")
 _REF_IMAGE_RX = re.compile(r"!\[" + _ALT + r"\]\[[^\]\n]{0,100}\]")
@@ -164,7 +166,7 @@ _HTML_MEDIA_RX = re.compile(r"(?i)<(?:img|video|audio|source|iframe|embed|object
 _TOOL_NAMES = r"(tool_call|function_call|tool_use|invoke)"
 _TOOL_OPEN_RX = re.compile(r"(?i)<\s*" + _TOOL_NAMES + r"\b[^<>]{0,200}>")
 _TOOL_CLOSE_RX = re.compile(r"(?i)<\s*/\s*" + _TOOL_NAMES + r"\s*>")
-_TOOL_STRAY_RX = re.compile(r"(?i)<\s*/?\s*(?:tool_call|function_call|tool_use)\s*>")
+_TOOL_STRAY_RX = re.compile(r"(?i)<\s*(?:/\s*)?(?:tool_call|function_call|tool_use)\s*>")
 _DASHES = str.maketrans({c: "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"})
 _MD_ESC_RX = re.compile(r"\\(?=[_\-*`~\\|#.!+])")
 _TAG_RX = re.compile(r"<[^<>\n]{0,60}>")

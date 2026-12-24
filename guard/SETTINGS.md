@@ -2,7 +2,7 @@
 
 # Hearthward guard: settings reference
 
-Guard version 0.9.3. Settings checked against the code on 2026-11-18.
+Guard version 0.9.4. Settings checked against the code on 2026-11-18.
 
 This page lists every setting the guard reads: its own settings, the Hermes Agent settings it needs, and
 the environment variables it looks at. For each one you get the default, what it does, when to change it,

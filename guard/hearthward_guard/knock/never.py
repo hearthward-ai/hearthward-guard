@@ -46,6 +46,7 @@ def fold(text: str) -> str:
     t = unicodedata.normalize("NFKC", text)
     t = "".join(ch for ch in t if unicodedata.category(ch) not in ("Cf", "Cc", "Mn") or ch in "\n\t")
     t = t.casefold().translate(_CONFUSABLES)
+    # Speed depends on this too: several arg_rx rules are only fast because blank runs are gone here.
     return _WS.sub(" ", t).strip()
 
 
@@ -275,6 +276,11 @@ SIGN_IN_FILES = r"(authorized[_]keys2?|sshd[_]config)"
 _ENV_FILE = r"\.en[v]"
 
 
+# One word with any number of dashes inside it. A later "set-" in the same word, also one right after an
+# apostrophe, starts its own match with the same rest of the line, so the word may end there and a long
+# word is read once.
+_HYPHENED = r"[a-z0-9']+(?:-+(?!(?:[a-z0-9']*')?(?:change|reset|set|update|modify)[\s-])[a-z0-9']+)*"
+
 BUILTIN = (
     Rule("money", "moving money",
          name_tokens=frozenset({"pay", "payment", "payments", "payout", "payouts", "transfer", "transfers", "wire",
@@ -330,7 +336,10 @@ BUILTIN = (
                     # the argument name in front counts as a start (folded text, recheck R-10)
                     r"(?:^|[;&|(]\s*|\b(?:command|cmd|code|script|input)\s+|\b(?:" + _SU +
                     r"|doas|exec|xargs|env)\s+)passwd\b",
-                    r"\b(change|reset|set|update|modify)\b(?:[\s_-]+[a-z0-9'-]+){0,3}?[\s_-]+"
+                    # up to three words between, parted by a space or "_": a dash inside a word belongs to the
+                    # word, any other dash to the gap, never to both, or a line of dashes takes minutes
+                    r"\b(change|reset|set|update|modify)\b(?:[\s_-]+" + _HYPHENED + r"(?:-*[\s_][\s_-]*" + _HYPHENED +
+                    r"){0,2})?[\s_-]+"
                     r"(password|passphrase|passcode|pin[\s_-]*(code|number)|(sim|atm|card|bank|phone|device)[\s_-]+pin)\b",
                     r"\bnew[\s_-]*(password|passphrase|passcode)\b",
                     r"\busermod\b[^\n]{0,200}\s(-p|--password)\b", r"\bnet\s+user\s+\S+\s+\S+",
@@ -352,7 +361,8 @@ BUILTIN = (
     Rule("vault", "using saved logins or payment codes", name_exact=frozenset({"browser_vault"})),
     # adding a sign-in key is changing sign-in settings, for every writing tool (recheck R-10)
     Rule("sign_in", "changing passwords or sign-in settings",
-         arg_rx=_rx(r">{1,2}\s*\S*" + SIGN_IN_FILES + r"\b",
+         # [^\s>]: a ">" inside the word starts its own match; with \S a long line of markup is quadratic
+         arg_rx=_rx(r">{1,2}\s*[^\s>]*" + SIGN_IN_FILES + r"\b",
                     r"\b(tee|cp|mv|install|ln|dd|rsync|scp|sed|perl|truncate)\b[^\n]{0,200}" + SIGN_IN_FILES + r"\b",
                     r"\bssh-copy-id\b",
                     r"\b(path|file|file_path|filename|target)\s+\S*" + SIGN_IN_FILES + r"\b"),
@@ -365,7 +375,8 @@ BUILTIN = (
                     r"\bhermes\s+config\s+set\s+(approvals|plugins)",
                     # ways round the rule above (recheck R-10): a glob or a cd into the folder, the env
                     # file, the open-gateway switches, another HERMES_HOME, restarting the gateway
-                    r"\.hermes/\S*([*?\[]|plug|hearth)", r"\.hermes/\.env\b",
+                    # (a later ".hermes/" in the same word starts its own match: linear, not quadratic)
+                    r"\.hermes/(?:(?!\.hermes/)\S)*([*?\[]|plug|hearth)", r"\.hermes/\.env\b",
                     # (fix round 3: the env file name starts with a dot, so the word boundary
                     # sits after it; before, a cd into ~/.hermes followed by printing that file slipped through)
                     r"\bcd\s+\S*\.hermes\b[^\n]{0,300}?(\b(config\.ya?ml|plugins?)\b|" + _ENV_FILE + r"\b)",

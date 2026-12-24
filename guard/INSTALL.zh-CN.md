@@ -4,7 +4,7 @@
 
 # Hearthward 防护层：安装指南
 
-步骤核对日期：2026-11-19。防护层版本 0.9.3。Hermes Agent 版本 0.23.3（0.23.1 也测试过）。
+步骤核对日期：2026-11-19。防护层版本 0.9.4（步骤和设置与 0.9.3 相同）。Hermes Agent 版本 0.23.3（0.23.1 也测试过）。
 
 这份指南带你从一台什么都没装的电脑，一直做到防护层运行起来并通过检查。你不需要会编程。请按顺序一步一步做。
 
@@ -287,15 +287,16 @@ hermes gateway stop
 
 应该看到：六行以 `✓ Set platform_toolsets.` 开头的文字。
 
+<a id="39-download-the-guard-version-094"></a>
 <a id="39-download-the-guard-version-093"></a>
 
-### 3.9 下载防护层，0.9.3 版
+### 3.9 下载防护层，0.9.4 版
 
 ```bash
-git clone --branch v0.9.3 https://github.com/hearthward-ai/hearthward-guard.git ~/hearthward-guard
+git clone --branch v0.9.4 https://github.com/hearthward-ai/hearthward-guard.git ~/hearthward-guard
 ```
 
-应该看到：`Cloning into` 后面跟着文件夹名，然后是一段说你处于 `'detached HEAD' state`（分离头指针状态）的提示。这个提示是正常的：它说明你拿到的正好是 0.9.3 版。
+应该看到：`Cloning into` 后面跟着文件夹名，然后是一段说你处于 `'detached HEAD' state`（分离头指针状态）的提示。这个提示是正常的：它说明你拿到的正好是 0.9.4 版。
 如果没有：如果提示文件夹 `already exists`（已经存在），说明防护层已经下载过了，直接做下面的检查。其他错误请检查网络连接后再运行一次。
 
 检查版本：
@@ -304,7 +305,7 @@ git clone --branch v0.9.3 https://github.com/hearthward-ai/hearthward-guard.git 
 grep '^version' ~/hearthward-guard/guard/hearthward_guard/plugin.yaml
 ```
 
-应该看到：`version: "0.9.3"`。
+应该看到：`version: "0.9.4"`。
 如果没有：用 `rm -rf ~/hearthward-guard` 删掉这个文件夹，然后重做这一步。
 
 <a id="310-install-the-guard-into-hermes"></a>
@@ -510,8 +511,8 @@ bash ~/hearthward-preflight.sh --heartbeat
 ```
 
 应该看到：回复以这段开头：
-`hearthward-guard 0.9.3 (enforce): healthy; knock 1.4.1: on (taint deny, local ask); model check OFF (rules only); ...`
-（意思是：防护层 0.9.3，执行模式，状态正常；Knock 已开启；模型检查关闭，只用规则），后面还有 `pending holds: 0`（等待处理的暂扣：0）。
+`hearthward-guard 0.9.4 (enforce): healthy; knock 1.4.1: on (taint deny, local ask); model check OFF (rules only); ...`
+（意思是：防护层 0.9.4，执行模式，状态正常；Knock 已开启；模型检查关闭，只用规则），后面还有 `pending holds: 0`（等待处理的暂扣：0）。
 如果没有：回复 `Only the owner can do that.`（只有所有者能这样做）表示你的账号不是所有者，请重做第 4.1 步。
 
 <a id="54-send-a-harmless-test-message-that-should-be-held"></a>
@@ -827,7 +828,7 @@ hermes config set plugins.entries.hearthward-guard.settings.ocr.locale both
 | `hermes: command not found` | 终端还没加载新命令。 | 关闭终端，重新打开一个（第 3.1 步），再试一次。 |
 | `sha256sum` 显示的数字不一样 | 文件不是我们测试过的那个。 | 不要使用它。删掉后重新下载。 |
 | `hermes --version` 显示 `Update available` | 有更新的 Hermes。 | 不用理会。不要更新（第 3.6 步）。 |
-| `git clone` 显示 `Remote branch v0.9.3 not found` | 这个防护层版本还没有发布。 | 到仓库的发布页（Releases）查看版本名，并在第 3.9 步里使用那个名字。 |
+| `git clone` 显示 `Remote branch v0.9.4 not found` | 这个防护层版本还没有发布。 | 到仓库的发布页（Releases）查看版本名，并在第 3.9 步里使用那个名字。 |
 
 **预检里的 `FAIL` 和 `ERROR` 行**
 

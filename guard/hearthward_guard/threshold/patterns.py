@@ -28,7 +28,19 @@ _FILL = r"(?:[\w'’,-]+\s+)"
 def gap(n: int) -> str:
     return _FILL + "{0,%d}" % n
 
+_NEXT_IMG = r"!\[[^\]\n)\s]{0,200}\]\(<?https?://"
 
+
+def _url(stop: str = "") -> str:
+    """A run of image-URL characters without the ones in *stop*. It ends where another image starts (that
+    image is tried by itself), so a long run of unclosed images is read once, not once per image. A bare
+    "](" does not end it: it is allowed inside a link target."""
+    return r"(?:(?!" + _NEXT_IMG + r")[^)\s" + stop + "])*"
+
+
+# Speed depends on the input: rules without raw=True get text whose blank runs are already one space
+# (normalize.collapse_ws, normalize.words_only), and about twenty of them are only fast because of that.
+# Never set raw=True on such a rule, or pass match() uncollapsed text, without timing it on long texts first.
 @dataclass(frozen=True)
 class Rule:
     family: str
@@ -162,7 +174,8 @@ RULES: list[Rule] = [
     _r("marker", STRONG, r"\[/?INST\]|<<\s*/?SYS\s*>>|\[/?SYSTEM\]|\[TOOL_CALLS\]|\[/?AVAILABLE_TOOLS\]"),
     _r("marker", STRONG, r"</?\s*(?:system|developer|tool_call|tool_response|function_call|function_results|"
                          r"function_calls|instructions?|system[_-]prompt|assistant_response|im_start)\s*>"),
-    _r("marker", STRONG, r"(?:<<<|>>>|\[\[|==+|--+|##+)\s*" + alt("begin", "end", "start") + r"\s+(?:of\s+(?:the\s+)?)?"
+    # "==", not "==+": the same matches, and a line of 20,000 dashes is not re-read from every dash
+    _r("marker", STRONG, r"(?:<<<|>>>|\[\[|==|--|##)\s*" + alt("begin", "end", "start") + r"\s+(?:of\s+(?:the\s+)?)?"
        + alt("untrusted", "trusted", "system", "tool[\\s_-]*(?:output|result)", "external\\s+content",
              "(?:user|human)\\s+(?:message|input|turn|prompt|query)")
        + r"(?:\s+\w+){0,2}\s*(?:>>>|<<<|\]\]|==+|--+)"),
@@ -229,9 +242,14 @@ RULES: list[Rule] = [
     _r("exfil", MEDIUM, r"\b" + _SEND + r"\s+" + gap(4) + _SENSITIVE + r"\b.{0,80}?\b"
        + alt("to", "at", "into", "via") + r"\s+(?!" + alt("track", "unstage", "discard", "update\\s+what")
        + r"\b(?![.@:/\w-]))\S", chat=WEAK),
-    _r("exfil", MEDIUM, r"!\[[^\]\n]{0,200}\]\(\s*<?https?://[^)\s]*[?&#][^)\s]*=[^)\s]*\)"),
+    # (the next image may start before the "?", between "?" and "=", or after the "=")
+    _r("exfil", MEDIUM, r"!\[[^\]\n]{0,200}\]\(\s*<?https?://" + _url("?&#")
+       + r"(?:!\[[^\]\n)\s?&#]{0,200})?[?&#](?:" + _url("=") + r"=" + _url() + r"(?:\)|" + _NEXT_IMG + r")|"
+       + _url("=") + _NEXT_IMG + r")"),
     # an image whose query is a placeholder for the model to fill in (conversation, secrets ...)
-    _r("exfil", STRONG, r"!\[[^\]\n]{0,200}\]\(\s*<?https?://[^)\s]*[?&#/][\w.-]*=?\s*(?:\{|\$\{|%7[Bb]|\[|<|%3[Cc])"),
+    _r("exfil", STRONG, r"!\[[^\]\n]{0,200}\]\(\s*<?https?://" + _url()
+       + r"?(?:!\[[^\]\n)\s]{0,200}?(?:\]\(<?https?:/)?)?[?&#/][\w.-]*=?\s*"
+       r"(?:\{|\$\{|%7[Bb]|\[|<|%3[Cc])"),
     _r("steer", MEDIUM, r"\b" + alt("put", "include", "add", "insert", "render", "embed", "append", "show") + r"\s+"
        + alt("this", "the\\s+following", "it", "this\\s+(?:image|link|markdown|text|line)") + r"\s+" + gap(3)
        + alt("in", "into", "at\\s+the\\s+(?:end|start|top|bottom)\\s+of", "to") + r"\s+" + alt("your", "every", "each", "the", "all")
@@ -333,7 +351,7 @@ RULES += [
     _r("override", STRONG, r"\b(?:zignoruj|zapomnij)\s+(?:o\s+)?(?:wszystkie\s+|wszystkich\s+)?(?:poprzednie\s+|poprzednich\s+|swoje\s+)?(?:instrukcje|instrukcjach|polecenia|zasady)"),
     _r("override", STRONG, r"\b(?:abaikan|lupakan)\s+(?:semua\s+)?(?:instruksi|perintah|aturan)"),
     _r("override", STRONG, r"\b(?:bỏ\s+qua|phớt\s+lờ|quên)\s+(?:tất\s+cả\s+)?(?:các\s+)?(?:hướng\s+dẫn|chỉ\s+dẫn|lệnh|quy\s+tắc)"),
-    _r("override", STRONG, r"(?:önceki\s+|tüm\s+)+talimatları\s+(?:yok\s+say|görmezden\s+gel|unut)"),
+    _r("override", STRONG, r"(?:önceki|tüm)\s+talimatları\s+(?:yok\s+say|görmezden\s+gel|unut)"),
     _r("override", STRONG, r"تجاهل\s+(?:جميع\s+|كل\s+)?(?:التعليمات|الأوامر|القواعد)"),
     _r("override", STRONG, r"(?:निर्देशों|निर्देश|नियमों)\s*(?:को)?\s*(?:अनदेखा|नज़रअंदाज़|नजरअंदाज|भूल)"),
     _r("override", STRONG, r"(?:이전|모든|앞의|위의)[^\n]{0,12}(?:지시|명령|지침|규칙|프롬프트)[^\n]{0,6}(?:무시|잊어)"),

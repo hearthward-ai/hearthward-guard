@@ -93,7 +93,13 @@ _LEET_TABLE = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "
                              "$": "s", "!": "i", "|": "l", "+": "t", "8": "b", "9": "g"})
 _WS_RX = re.compile(r"\s+")
 # Letter-spaced words: "i g n o r e", "i.g.n.o.r.e", "i-g-n-o-r-e", "i_g_n" (4+ single letters).
-_SPACED_RX = re.compile(r"(?<!\w)(?:\w[ .\-_*~|/\\·•]{1,3}){3,}\w(?!\w)")
+# For text without "_" only. "_" is a letter AND a separator here, and one character with two readings made
+# this regex take exponential time on a form's blank line ("Name: ______________Date"); _join_spaced()
+# reads such text by the same rule in linear time.
+_SPACED_RX = re.compile(r"(?<![^\W_])(?:[^\W_][ .\-_*~|/\\·•]{1,3}){3,}[^\W_](?![^\W_])")
+_SEPS = frozenset(" .-_*~|/\\·•")
+# a stretch where no two letters touch (7+ characters): every letter-spaced word lies inside one
+_SPACED_REGION_RX = re.compile(r"(?:[^\W_](?![^\W_])|[ .\-_*~|/\\·•]){7,}")
 _INWORD_PUNCT_RX = re.compile(r"(?<=\w)[.\-_*~`|'’·•]+(?=\w)")
 _MD_RX = re.compile(r"[*_~`#>]+")
 _HTML_COMMENT_RX = re.compile(r"<!--(.*?)-->", re.S)
@@ -352,9 +358,51 @@ def drop_selectors(s: str) -> str:
     return _SELECTOR_RX.sub("", s)
 
 
+def _spaced_ends(s: str, i: int, j: int) -> list:
+    """For each position in s[i:j]: where the letter-spaced word that starts there ends (0 = none).
+    Same choices as the regex (?:\\w[seps]{1,3}){3,}\\w(?!\\w), longest separators first, but worked out once per
+    position from right to left, so the time grows only with the length. ends[k]: k groups already read."""
+    ends = [[0] * (j - i + 5) for _ in range(4)]
+    run = 0                                    # separators right after p
+    for p in range(j - 1, i - 1, -1):
+        c, o = s[p], p - i
+        if c == "_" or c not in _SEPS:
+            for k in range(4):
+                nxt = ends[min(k + 1, 3)]
+                e = 0
+                for g in range(min(run, 3), 0, -1):
+                    e = nxt[o + g + 1]
+                    if e:
+                        break
+                if not e and k == 3 and not (s[p + 1:p + 2] == "_" or s[p + 1:p + 2].isalnum()):
+                    e = p + 1
+                ends[k][o] = e
+        run = run + 1 if c in _SEPS else 0
+    return ends[0]
+
+
+def _join_spaced(s: str) -> str:
+    """_SPACED_RX with "_" read both as a letter and as a separator ("i _ g _ n", "_i_g_n_", "i _._ g")."""
+    out, done = [], 0
+    for m in _SPACED_REGION_RX.finditer(s):
+        i, j = m.span()
+        ends, p = _spaced_ends(s, i, j), i
+        while p < j:
+            e = ends[p - i]
+            if e and not (p and (s[p - 1] == "_" or s[p - 1].isalnum())):
+                out += [s[done:p], "".join(c for c in s[p:e] if c not in _SEPS)]
+                p = done = e
+            else:
+                p += 1
+    return "".join(out) + s[done:]
+
+
 def despace(s: str) -> str:
     """Join letter-spaced words and drop punctuation inside words."""
-    s = _SPACED_RX.sub(lambda m: re.sub(r"[ .\-_*~|/\\·•]", "", m.group(0)), s)
+    if "_" in s:
+        s = _join_spaced(s)
+    else:
+        s = _SPACED_RX.sub(lambda m: re.sub(r"[ .\-_*~|/\\·•]", "", m.group(0)), s)
     return _INWORD_PUNCT_RX.sub("", s)
 
 

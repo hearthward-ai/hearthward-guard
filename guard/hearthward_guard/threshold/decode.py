@@ -28,8 +28,9 @@ MIN_BUDGET = 200_000           # decoded characters per expand(); at least BUDGE
 BUDGET_FACTOR = 4
 TRANSFORM_MAX_CHARS = 200_000  # rot13 / reversed / Caesar / reversed words only for texts up to this size
 
-# base64 wrapped or split into chunks by whitespace (each chunk 8+ characters)
-_B64_CHUNKED_RX = re.compile(r"(?<![A-Za-z0-9+/=_-])(?:[A-Za-z0-9+/_-]{8,}[ \t]*\r?\n?[ \t]*){2,}[A-Za-z0-9+/_-]*={0,2}")
+# base64 wrapped or split into chunks by whitespace (each chunk 8+ characters); the spaces after a line
+# break are read only when there is a break, so a long run of spaces has one reading, not n
+_B64_CHUNKED_RX = re.compile(r"(?<![A-Za-z0-9+/=_-])(?:[A-Za-z0-9+/_-]{8,}[ \t]*(?:(?:\r\n?|\n)[ \t]*)?){2,}[A-Za-z0-9+/_-]*={0,2}")
 _B32_RX = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z2-7]{16,}|[a-z2-7]{16,})={0,6}(?![A-Za-z0-9])")
 _B64_RX = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{16,}={0,2}(?![A-Za-z0-9+/=_-])")
 _B64_LOOSE_RX = re.compile(r"[A-Za-z0-9+/_-]{16,}")

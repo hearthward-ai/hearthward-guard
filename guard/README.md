@@ -137,6 +137,14 @@ already carry outside text. To clear it, the owner starts a fresh conversation i
 
 ## Version
 
+0.9.4 (2026-12-23): speed fixes, no new settings. Some texts could make the guard's own checks very slow, up
+to a standstill of the whole gateway, because a running check cannot be interrupted. Over a dozen checks in
+Threshold, Knock, Gatehouse and the notices were rewritten; in our measurements they now take time in
+proportion to the length of the text. What the guard stops stays the same: old and new rules gave the same
+decision on 20,900 test texts, and new tests compare four of the rewritten rules with the old ones. Two
+small differences: some broken picture links now count as suspicious, and some unusually long names look
+slightly different in the owner's notices.
+
 0.9.3 (2026-11-18): fixes from the 0.9.2 lab run. A picture held only because its text was too long to
 double-check in full now tells the sender so (en/zh), instead of "tries to give the assistant
 instructions". One weak sign in text stored inside a picture file (EXIF, XMP, PNG text, JPEG comment)

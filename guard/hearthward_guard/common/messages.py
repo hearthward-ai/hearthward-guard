@@ -67,11 +67,12 @@ _CLOSE = ">»›＞〉⟩》〕】"
 # Only runs that could pass for one of the guard's own markers are defused (review M13): 3+ opening
 # brackets before a marker word, or 3+ closing brackets right after a letter or digit (an id).
 # Ordinary code (cout << x, a >> 2, >>> print, <<EOF) is left alone.
-_FENCE_OPEN_RX = re.compile("[" + _OPEN + "]{3,}(?=[ \\t]*(?:end\\b|tool|released|untrusted))", re.I)
+# A run is tried from its first bracket only: without that, a long run of brackets costs quadratic time.
+_FENCE_OPEN_RX = re.compile("(?<![" + _OPEN + "])[" + _OPEN + "]{3,}(?=[ \\t]*(?:end\\b|tool|released|untrusted))", re.I)
 _FENCE_CLOSE_RX = re.compile("(?<=[0-9A-Za-z])[ \\t]*[" + _CLOSE + "]{3,}")
 _FENCE_LOOKALIKE = re.compile("[" + _OPEN + "]{2,}|[" + _CLOSE + "]{2,}")       # excerpts shown to people
 _URL_RX = re.compile(r"(?i)\b(h)(tt)(ps?)://")
-_DOMAIN_RX = re.compile(r"(?i)\b([a-z0-9-]{1,63})\.(?=(?:[a-z0-9-]{1,63}\.)*[a-z]{2,24}\b)")
+_DOMAIN_RX = re.compile(r"(?i)\b([a-z0-9-]{1,63})\.(?=(?:[a-z0-9-]{1,63}\.){0,10}[a-z]{2,24}\b)")   # bounded: linear
 
 
 TOOL_ARGS_CHANGED = ("[Guard: the output of '{tool}' was withheld: its arguments were changed after the safety "

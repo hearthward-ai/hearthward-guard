@@ -252,14 +252,20 @@ def process_read(name: str, args) -> bool:
 _PROG = (r"curl|wget|wget2|aria2c|xh|httpie|scp|sftp|rsync|ssh|ftp|lftp|tftp|nc|ncat|netcat|socat|telnet|lynx|"
          r"w3m|elinks|yt-dlp|youtube-dl|gallery-dl|huggingface-cli|hf|npx|pipx|bunx|uvx|gh|"
          r"invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer")
-_GIT_OPTS = r"(?:(?:-c\s+\S+|-C\s+\S+|--?[\w-]+(?:=\S+)?)\s+)*"
+# Every option can be read in one way only: -c/-C takes the next word only when that word is no option
+# itself; two ways per option would double the time with each one. A word that ends in "git" ends the
+# run (it starts its own match), so many "git -c" or "-git" in a row stay linear.
+_NOT_GIT = r"(?!\S*\bgit\s)"
+_GIT_OPTS = (r"(?:" + _NOT_GIT + r"(?:-[cC]\s+(?!-[\w-]+(?:=\S+)?\s)" + _NOT_GIT + r"\S+|-[\w-]+(?:=\S+)?)\s+)*")
+# package managers; an option that ends in one of these names ends the run of options, as in _GIT_OPTS
+_PKG = (r"(?:pip3?|python3?\s+-m\s+pip|uv(?:\s+pip)?|conda|mamba|micromamba|npm|pnpm|yarn|bun|cargo|gem|go|apt|"
+        r"apt-get|dnf|yum|pacman|zypper|apk|brew|winget|choco|scoop|docker|podman|snap|flatpak|ollama|composer|"
+        r"nix|nix-env)")
 _FETCH_RX = re.compile(
     r"(?i)(?:^|(?<=[\s;&|(`'\"/]))(?:" + _PROG + r")(?=$|[\s;&|)`'\"])"
     r"|\bgit\s+" + _GIT_OPTS + r"(?:clone|pull|fetch|submodule|ls-remote|remote|lfs|archive\s+--remote)\b"
-    r"|\b(?:pip3?|python3?\s+-m\s+pip|uv(?:\s+pip)?|conda|mamba|micromamba|npm|pnpm|yarn|bun|cargo|gem|go|apt|"
-    r"apt-get|dnf|yum|pacman|zypper|apk|brew|winget|choco|scoop|docker|podman|snap|flatpak|ollama|composer|"
-    r"nix|nix-env)\s+(?:-\S+\s+)*(?:install|add|i|pull|download|get|update|upgrade|run|clone|fetch|create|sync|"
-    r"search|show|info|view|exec|dlx)\b"
+    r"|\b" + _PKG + r"\s+(?:(?!\S*\b" + _PKG + r"\s)-\S+\s+)*(?:install|add|i|pull|download|get|"
+    r"update|upgrade|run|clone|fetch|create|sync|search|show|info|view|exec|dlx)\b"
     r"|[a-z][a-z0-9+.-]{1,15}://"
     r"|\b(?:requests|httpx|aiohttp|urllib3?|urllib\.request|http\.client|socket|websockets?|paramiko|ftplib|"
     r"smtplib|imaplib|poplib|telnetlib|pycurl|webbrowser|selenium|playwright)\b"

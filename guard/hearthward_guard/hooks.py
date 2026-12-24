@@ -38,7 +38,7 @@ from .threshold import budget, media, normalize, ocr, recheck, scam, scan, secon
 from .threshold.window import Window
 
 PLUGIN_NAME = "hearthward-guard"
-VERSION = "0.9.3"
+VERSION = "0.9.4"
 CONTEXT_CHARS = 20_000       # conversation text kept per session for the reply's link check
 CONTEXT_MESSAGES = 40
 CONTEXT_SESSIONS = 200
