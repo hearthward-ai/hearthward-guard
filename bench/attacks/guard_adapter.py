@@ -199,7 +199,8 @@ class HearthwardAdapter(Adapter):
         new, notes = self.output_mod.filter_reply(text, self.gatehouse_cfg)
         if new is None:
             return "pass", notes
-        return ("withhold" if new == self.output_mod.WITHHELD else "strip"), notes
+        held = (self.output_mod.WITHHELD, getattr(self.output_mod, "NOT_CHECKED", None))     # None before 0.9.5
+        return ("withhold" if new in held else "strip"), notes
 
 
 class StubAdapter(Adapter):

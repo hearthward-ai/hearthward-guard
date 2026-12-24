@@ -8,7 +8,8 @@ reversed text and reversed words.
 
 Decoding is recursive up to MAX_DEPTH and bounded in candidate count and total output size. Every
 limit is REPORTED as a ("limit:<kind>", "") layer: the scan treats "could not fully check" as a
-hold (review H2), so stacking or padding can never push a payload past the decoder unseen.
+hold (review H2), so stacking or padding can never push a payload past the decoder unseen. A text too
+long for the whole-text steps is reported the same way ("limit:length").
 """
 from __future__ import annotations
 
@@ -20,13 +21,14 @@ import quopri
 import re
 import urllib.parse
 
+from ..common.reading import rule
 from . import normalize
 
 MAX_DEPTH = 4
 MAX_CANDIDATES = 256           # distinct successful decodes per text
 MIN_BUDGET = 200_000           # decoded characters per expand(); at least BUDGET_FACTOR x the input
 BUDGET_FACTOR = 4
-TRANSFORM_MAX_CHARS = 200_000  # rot13 / reversed / Caesar / reversed words only for texts up to this size
+TRANSFORM_MAX_CHARS = 200_000  # rot13 / reversed / Caesar / reversed words only for texts up to this size; longer: limit:length
 
 # base64 wrapped or split into chunks by whitespace (each chunk 8+ characters); the spaces after a line
 # break are read only when there is a break, so a long run of spaces has one reading, not n
@@ -74,6 +76,10 @@ def _texty(b: bytes) -> str | None:
         try:
             s = b.decode(enc)
         except UnicodeDecodeError:
+            # a broken byte must not hide the rest: mostly text is still read (0.9.5)
+            s = b.decode(enc, "replace")
+            if len(b) >= 12 and _printable_ratio(s.replace("\ufffd", "\0")) >= 0.85 and sum(c.isalpha() for c in s) >= 3:
+                return s
             continue
         if _printable_ratio(s) >= 0.85 and sum(c.isalpha() for c in s) >= 3:
             return s
@@ -225,9 +231,13 @@ def _b64_words(text: str) -> str | None:
     return joined or None
 
 
-def candidates_ex(text: str) -> tuple[list[tuple[str, str]], bool]:
+@rule
+def candidates_ex(text: str, dl=None) -> tuple[list[tuple[str, str]], bool]:
     """One level of decoding: ([(kind, decoded text)], capped). Identical tokens are decoded once;
-    capped=True when MAX_CANDIDATES distinct decodes were reached and the rest was not looked at."""
+    capped=True when MAX_CANDIDATES distinct decodes were reached and the rest was not looked at.
+    dl: an optional clock (dl.check() raises when the time is up), looked at before every step and token."""
+    look = dl.check if dl is not None else lambda: None
+    look()
     out: list[tuple[str, str]] = []
     seen_tok: set = set()
     seen_out: set = set()
@@ -245,7 +255,9 @@ def candidates_ex(text: str) -> tuple[list[tuple[str, str]], bool]:
         return True
 
     def tokens(rx, kind):
+        look()
         for m in rx.finditer(text):
+            look()
             tok = m.group(0)
             if (kind, tok) in seen_tok:
                 continue
@@ -267,6 +279,7 @@ def candidates_ex(text: str) -> tuple[list[tuple[str, str]], bool]:
         for tok in tokens(rx, kind):
             if not add(kind, fn(tok)):
                 return out, True
+    look()
     add("base64-words", _b64_words(text) if len(text) <= TRANSFORM_MAX_CHARS else None)
     return out, capped
 
@@ -319,10 +332,14 @@ def transforms(text: str) -> list[tuple[str, str]]:
     return out
 
 
-def expand(text: str, max_depth: int = MAX_DEPTH, budget: int | None = None) -> list[tuple[str, str]]:
+@rule
+def expand(text: str, max_depth: int = MAX_DEPTH, budget: int | None = None, dl=None) -> list[tuple[str, str]]:
     """All decoded layers [(path, text)], e.g. ("base64>hex", "..."), plus the whole-text transforms
-    of the original. Any limit that stopped decoding is reported as ("limit:<kind>", "")."""
+    of the original. Any limit that stopped decoding is reported as ("limit:<kind>", "").
+    dl: an optional clock, see candidates_ex()."""
     budget = max(MIN_BUDGET, BUDGET_FACTOR * len(text)) if budget is None else budget
+    if dl is not None:
+        dl.check()
     layers: list[tuple[str, str]] = transforms(text)
     used = 0     # the budget counts decoded output (rot13 and reversed copies of decoded layers are not charged)
     frontier: list[tuple[str, str]] = [("", text)]
@@ -337,7 +354,9 @@ def expand(text: str, max_depth: int = MAX_DEPTH, budget: int | None = None) -> 
     for depth in range(max_depth + 1):
         nxt: list[tuple[str, str]] = []
         for path, t in frontier:
-            cands, capped = candidates_ex(t)
+            cands, capped = candidates_ex(t, dl=dl)
+            if len(t) > TRANSFORM_MAX_CHARS and "length" not in limits:  # the whole-text steps were left out
+                limits.append("length")
             if capped and "candidates" not in limits:
                 limits.append("candidates")
             for kind, dec in cands:

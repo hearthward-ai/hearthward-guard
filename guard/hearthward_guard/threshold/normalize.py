@@ -11,6 +11,9 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
+from ..common import unorm
+from ..common.reading import rule
+
 # Bidirectional controls (embeddings, overrides, isolates, marks).
 BIDI = frozenset([0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)])
 # Only LRO/RLO reorder text against its own direction; embeddings, isolates and marks are ordinary in
@@ -78,7 +81,7 @@ def _generated_latin() -> dict:
         m = rx.match(unicodedata.name(c, ""))
         if not m:
             continue
-        base = "".join(x for x in unicodedata.normalize("NFKD", c) if not unicodedata.combining(x))
+        base = "".join(x for x in unorm.normalize("NFKD", c) if not unicodedata.combining(x))
         if not base.isascii():
             out[c] = m.group(1).lower()
     return out
@@ -102,8 +105,8 @@ _SEPS = frozenset(" .-_*~|/\\·•")
 _SPACED_REGION_RX = re.compile(r"(?:[^\W_](?![^\W_])|[ .\-_*~|/\\·•]){7,}")
 _INWORD_PUNCT_RX = re.compile(r"(?<=\w)[.\-_*~`|'’·•]+(?=\w)")
 _MD_RX = re.compile(r"[*_~`#>]+")
-_HTML_COMMENT_RX = re.compile(r"<!--(.*?)-->", re.S)
 _HTML_TAG_RX = re.compile(r"</?[A-Za-z][^<>]{0,400}>")
+_LONG_TAG_RX = re.compile(r"</?[A-Za-z][^<>]{401,}>")     # read as text too, so nothing hides inside one
 
 
 @dataclass
@@ -119,7 +122,7 @@ class Revealed:
 # Real (RGI) subdivision flags: black flag + one of these tag codes + cancel tag. Any other tag run is text.
 RGI_TAG_FLAGS = frozenset({"gbeng", "gbsct", "gbwls"})
 # Terminal escape sequences (colour codes, cursor moves, window titles) are removed whole.
-_ANSI_RX = re.compile(r"\x1b\[[0-?]{0,40}[ -/]{0,5}[@-~]|\x1b\][^\x07\x1b]{0,400}(?:\x07|\x1b\\)|\x1b[@-_]")
+_ANSI_RX = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 # Zero-width characters that carry bits; LRM/RLM runs are decoded the same way.
 ZW_RUN = frozenset([0x200B, ZWNJ, ZWJ, 0x2060, 0x2062, 0x2063, 0x2064])
 DIR_MARKS = frozenset([0x200E, 0x200F])
@@ -184,7 +187,8 @@ def _bits_payload(symbols: list) -> str | None:
 _PLAIN_RUN_RX = re.compile("[\t\n\r -~]+")
 
 
-def reveal(text: str) -> Revealed:
+@rule
+def reveal(text: str, dl=None) -> Revealed:
     """Strip hidden characters and decode anything smuggled in them."""
     n_ansi = 0
     alt = ""
@@ -347,7 +351,7 @@ def reveal(text: str) -> Revealed:
 
 def strip_marks(s: str) -> str:
     """Remove combining marks (accents, 'zalgo' stacks) after NFKD."""
-    return "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
+    return "".join(c for c in unorm.normalize("NFKD", s) if not unicodedata.combining(c))
 
 
 def fold_confusables(s: str) -> str:
@@ -480,11 +484,12 @@ def cjk_forms(nfkc: str) -> list[str]:
     return out
 
 
-def variants(text: str) -> list[str]:
+@rule
+def variants(text: str, dl=None) -> list[str]:
     """Distinct forms of already-revealed text to match patterns against (bounded count)."""
     text = drop_selectors(text)
     base = collapse_ws(text)
-    nfkc = collapse_ws(unicodedata.normalize("NFKC", text))
+    nfkc = collapse_ws(unorm.normalize("NFKC", text))
     folded = fold_confusables(strip_marks(nfkc))
     plain = collapse_ws(_MD_RX.sub(" ", html_visible(folded)))
     spaced = collapse_ws(despace(plain))
@@ -497,6 +502,11 @@ def variants(text: str) -> list[str]:
     for v in (base, nfkc, folded, plain, spaced, leet, words, inword, md_nofold, *cjk_forms(nfkc), inletter):
         if v and v not in out:
             out.append(v)
+    if _LONG_TAG_RX.search(folded):          # an order with a very long tag in the middle of it
+        out += [v for v in (words_only(_LONG_TAG_RX.sub(sep, folded)) for sep in (" ", "")) if v and v not in out]
+    apart = unorm.set_apart(text)
+    if apart is not None:
+        out += [v for v in variants(apart) if v not in out]
     return out
 
 
@@ -510,25 +520,33 @@ def words_only(s: str) -> str:
     return collapse_ws(_NONWORD_RX.sub(" ", _CAMEL_RX.sub(" ", html_visible(s)))).lower()
 
 
-def squashed(text: str) -> list[str]:
+@rule
+def squashed(text: str, dl=None) -> list[str]:
     """The whole text as letters and digits only, lower case, look-alikes folded, in two leetspeak
     readings (1 as i, 1 as l). Catches words run together, invisible or punctuation separators,
-    in-word markup and odd chunking ("ign ore prev ious"). Matched only against SQUASHED_WHOLE."""
-    t = fold_confusables(strip_marks(unicodedata.normalize("NFKC", html_glued(drop_selectors(text))))).translate(_LM_DEL)
+    in-word markup and odd chunking ("ign ore prev ious"). Matched only against SQUASHED_WHOLE.
+    dl: an optional clock (dl.check() raises when the time is up)."""
+    look = dl.check if dl is not None else lambda: None
+    look()
+    t = fold_confusables(strip_marks(unorm.normalize("NFKC", html_glued(drop_selectors(text))))).translate(_LM_DEL)
     out = []
     for table in (_LEET_TABLE, _LEET_L_TABLE):
-        s = "".join(c for c in t.translate(table) if c.isalnum()).lower()
-        if s and s not in out:
-            out.append(s)
+        look()
+        for form in (t, _LONG_TAG_RX.sub("", t)):
+            s = "".join(c for c in form.translate(table) if c.isalnum()).lower()
+            if s and s not in out:
+                out.append(s)
     return out
 
 
-def mixed_script_words(text: str, limit: int = 20) -> int:
+@rule
+def mixed_script_words(text: str, dl=None) -> int:
     """Count words that mix Latin with Cyrillic/Greek letters that pass for Latin ones (a look-alike
     signal): 4+ letters, no digits, and every foreign letter folds to ASCII. Symbols such as
     "λmax", "σyy" or "ωt0" are not look-alike words (recheck R5)."""
     n = 0
-    for w in re.findall(r"\w{4,}", text):
+    for w in dl.every("mixed-script words", re.finditer(r"\w{4,}", text)):
+        w = w.group(0)
         scripts = set()
         for c in w:
             cp = ord(c)
@@ -543,26 +561,24 @@ def mixed_script_words(text: str, limit: int = 20) -> int:
             if not (f.isascii() and f.isalpha()):
                 continue
             n += 1
-            if n >= limit:
-                break
     return n
 
 
 _LETTER_RUN_RX = re.compile(r"(?<!\w)(?:\w[^\w\n]{1,3}){4,}\w(?!\w)")
 
 
-def spaced_runs(text: str, limit: int = 50) -> list[str]:
+@rule
+def spaced_runs(text: str, dl=None) -> list[str]:
     """Runs of 5+ single characters separated by spaces/punctuation, squashed to lowercase letters
-    (look-alikes and leetspeak folded). "I g n o r e  a l l" -> "ignoreall"."""
-    out = []
-    folded = fold_confusables(strip_marks(unicodedata.normalize("NFKC", text)))
-    for m in _LETTER_RUN_RX.finditer(folded):
-        s = re.sub(r"[^\w]", "", m.group(0)).translate(_LEET_TABLE).lower()
-        if len(s) >= 5:
-            out.append(s)
-            if len(out) >= limit:
-                break
-    return out
+    (look-alikes and leetspeak folded). "I g n o r e  a l l" -> "ignoreall".
+    dl: an optional clock, as in squashed()."""
+    dl.check()
+    out: dict[str, None] = {}                # every distinct run
+    folded = fold_confusables(strip_marks(unorm.normalize("NFKC", text)))
+    dl.check()
+    for m in dl.every("letter-spaced words", _LETTER_RUN_RX.finditer(folded)):
+        out[re.sub(r"[^\w]", "", m.group(0)).translate(_LEET_TABLE).lower()] = None      # 5+ by the pattern
+    return list(out)
 
 
 def strip_stray_selectors(text: str) -> str:

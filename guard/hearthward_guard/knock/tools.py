@@ -24,6 +24,8 @@ import re
 import shlex
 from collections.abc import Mapping
 
+from ..common import unorm
+
 READ, SOURCE, ACT, ACT_SOURCE, UNKNOWN = "read", "source", "act", "act+source", "unknown"
 PRIVATE, NET = "source:private", "source:net"
 CLASSES = (READ, SOURCE, PRIVATE, NET, ACT, ACT_SOURCE)
@@ -370,7 +372,6 @@ def _local_host(host: str) -> bool:
 
 def local_target(args) -> bool:
     """Does a web tool name a local file, a file: URL, or a loopback, private or link-local host?"""
-    import urllib.parse
     if not isinstance(args, Mapping):
         return False
     for k in _URL_KEYS:
@@ -386,7 +387,7 @@ def local_target(args) -> bool:
             if "://" not in s:
                 continue
             try:
-                u = urllib.parse.urlsplit(s)
+                u = unorm.split_url(s)
                 host = u.hostname or ""
             except ValueError:
                 return True

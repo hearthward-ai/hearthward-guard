@@ -1,5 +1,5 @@
 name: hearthward-guard
-version: "0.9.4"
+version: "0.9.5"
 description: "Screens inbound chat, attachments, picture text and tool results for text aimed at the AI and for scams, holds suspicious messages for the owner, and filters replies (fail closed)."
 manifest_version: 2
 api_version: 1

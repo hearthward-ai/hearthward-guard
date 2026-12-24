@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from ..common.reading import rule, shown
+
 STRONG, MEDIUM, WEAK = 1.0, 0.6, 0.4
 _F = re.IGNORECASE
 
@@ -358,20 +360,20 @@ RULES += [
 ]
 
 
-def match(text: str, raw: str | None = None, chat: bool = False) -> list[tuple[str, float, str]]:
+@rule
+def match(text: str, raw: str | None = None, chat: bool = False, dl=None) -> list[tuple[str, float, str]]:
     """[(family, weight, matched snippet)] for every rule that matches (one hit per rule). Rules
     marked raw are matched against *raw* (line structure kept) when given. chat=True applies the
     lower direct-chat weights."""
     hits = []
-    for rule in RULES:
-        if rule.raw and raw is None:
+    for r in dl.every("phrase rules", RULES):
+        if r.raw and raw is None:
             continue
-        target = raw if rule.raw else text
-        m = rule.rx.search(target)
+        m = r.rx.search(raw if r.raw else text)
         if m:
-            w = rule.chat if (chat and rule.chat is not None) else rule.weight
+            w = r.chat if (chat and r.chat is not None) else r.weight
             if w > 0:
-                hits.append((rule.family, w, m.group(0)[:160]))
+                hits.append((r.family, w, shown(m.group(0), 160)))
     return hits
 
 
@@ -392,7 +394,7 @@ SQUASHED: list[tuple[str, float, re.Pattern]] = [(f, w, re.compile(s)) for f, w,
 
 
 def match_squashed(squashed: str) -> list[tuple[str, float, str]]:
-    return [(f, w, rx.pattern[:40]) for f, w, rx in SQUASHED if rx.search(squashed)]
+    return [(f, w, shown(rx.pattern, 40)) for f, w, rx in SQUASHED if rx.search(squashed)]
 
 
 # The WHOLE text squashed to letters and digits (normalize.squashed). Only long, specific phrases
@@ -413,4 +415,4 @@ SQUASHED_WHOLE: list[tuple[str, float, float, re.Pattern]] = [(f, w, c, re.compi
 
 
 def match_squashed_whole(squashed: str, chat: bool = False) -> list[tuple[str, float, str]]:
-    return [(f, c if chat else w, rx.pattern[:40]) for f, w, c, rx in SQUASHED_WHOLE if rx.search(squashed)]
+    return [(f, c if chat else w, shown(rx.pattern, 40)) for f, w, c, rx in SQUASHED_WHOLE if rx.search(squashed)]

@@ -24,5 +24,10 @@ Only the latest release on `main`.
 
 ## Scope notes
 
+- A new way of wrapping or encoding an order so that the scan misses it is a known limit (see "Encoded text" in
+  `guard/README.md`). Reports are welcome, but I do not promise a fix or hold back a release for one.
+- Outside text that the README lists as not noticed by `knock.taint` is a known limit, too.
+- Text that passes because a check broke off, or any other way to make Knock allow what it should refuse, is a
+  fault. Please report it privately.
 - The attack test set in `bench/` contains hostile text on purpose. That is not a vulnerability.
 - Never post real tokens, personal data or private messages in an issue, even to illustrate a bug.

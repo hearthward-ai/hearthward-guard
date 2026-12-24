@@ -237,36 +237,41 @@ def platform_name(source) -> str:
 
 _PRIMITIVE = (int, float, bool, type(None))
 LEAF_LIMIT = 200
-LEAF_CHARS = 20_000
 
 
 def string_leaves(val, limit: int = LEAF_LIMIT) -> tuple[list, bool]:
     """(strings inside a str/list/tuple/set/dict, found something that is neither a string nor a
-    number). Keys of mappings count as strings too. Bounded in count, depth and size."""
+    number, or not all was read). Keys of mappings count as strings too. Whole strings: the scan holds
+    what is too long and says so."""
+    out, odd, cut = _leaves(val, limit)
+    return out, odd or cut
+
+
+def _leaves(val, limit: int) -> tuple[list, bool, bool]:
     out: list[str] = []
-    odd = False
+    odd = cut = False                      # cut: more, or nested deeper, than is read
     stack = [(val, 0)]
     while stack and len(out) < limit:
         v, depth = stack.pop()
         if isinstance(v, str):
             if v.strip():
-                out.append(v[:LEAF_CHARS])
+                out.append(v)
         elif isinstance(v, _PRIMITIVE):
             continue
         elif depth >= 6:
-            odd = True
+            cut = True
         elif isinstance(v, dict):
+            cut = cut or len(v) > limit
             for k, x in list(v.items())[:limit]:
                 stack.append((k, depth + 1))
                 stack.append((x, depth + 1))
         elif isinstance(v, (list, tuple, set, frozenset)):
+            cut = cut or len(v) > limit
             for x in list(v)[:limit]:
                 stack.append((x, depth + 1))
         else:
             odd = True
-    if stack:
-        odd = True          # more than the limit: not fully checked
-    return out, odd
+    return out, odd, cut or bool(stack)
 
 
 def sender_texts(event) -> list:
@@ -276,7 +281,7 @@ def sender_texts(event) -> list:
     for f in ("user_name", "reply_to_author_name"):
         v = getattr(event, f, None)
         if isinstance(v, str) and v.strip():
-            out.append(v[:LEAF_CHARS])
+            out.append(v)
     meta = getattr(event, "metadata", None)
     if meta:
         out += string_leaves(meta)[0]
@@ -288,6 +293,8 @@ def extra_content(event) -> tuple[list, list]:
     for). Strings, and strings inside lists or mappings, get scanned; bytes, other objects, or
     non-text values on a content-like field mean "cannot vouch" (review M5)."""
     texts, media = [], []
+    if _leaves(getattr(event, "metadata", None), LEAF_LIMIT)[2]:
+        media.append("metadata")           # read by sender_texts(), but not to the end
     try:
         names = [f.name for f in dataclasses.fields(event)] if dataclasses.is_dataclass(event) else []
     except TypeError:

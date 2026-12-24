@@ -331,7 +331,7 @@ class TestNeverInternals(unittest.TestCase):
 
     def test_decoded_forms_bounded(self):
         blob = " ".join(base64.b64encode(("chunk%03d" % i).encode() * 3).decode() for i in range(400))
-        self.assertLessEqual(len(never.decoded_forms(blob)), 200)
+        self.assertLessEqual(len(never.decoded_forms(blob)), 201)     # the last one holds all the others
 
 
 if __name__ == "__main__":

@@ -26,9 +26,10 @@ import bisect
 import math
 import re
 import time
-import unicodedata
 import urllib.parse
 
+from ..common import unorm
+from ..common.reading import Reading, of
 from ..threshold import decode, normalize
 
 REPLY_DEADLINE_S = 5.0
@@ -160,9 +161,11 @@ _ALT = r"((?:[^\[\]]|\[[^\[\]]{0,100}\]){0,300})"
 _URL_START = r"(?:<\s*)?(?:[a-z][a-z0-9+.-]{1,10}:)?(?:\\?/){2}"
 # the URL part runs to the first ")" or space; an optional "title" and the closing ")" follow
 _MD_IMAGE_RX = re.compile(r"(?i)!\[" + _ALT + r"\]\(\s*" + _URL_START + r"[^)\s]*(?:[ \t]+\"[^\"\n]{0,200}\")?[ \t]*\)?")
-_REF_IMAGE_RX = re.compile(r"!\[" + _ALT + r"\]\[[^\]\n]{0,100}\]")
-_REF_DEF_RX = re.compile(r"(?im)^[ \t]{0,3}\[[^\]\n]{1,100}\]:[ \t]*<?(?:[a-z][a-z0-9+.-]{1,10}:)?//[^\n]*$")
-_HTML_MEDIA_RX = re.compile(r"(?i)<(?:img|video|audio|source|iframe|embed|object|track|image|input|link|script|picture)\b[^<>]{0,2000}>")
+_REF_IMAGE_RX = re.compile(r"!\[" + _ALT + r"\]\[[^\]\n]{0,1000}\]")       # Markdown allows labels up to 999
+# a picture whose description is longer or deeper nested than _ALT reads: without its "!" it is a plain link
+_LONG_IMAGE_RX = re.compile(r"!(?=\[)(?!\[" + _ALT + r"\])")
+_REF_DEF_RX = re.compile(r"(?im)^[ \t]{0,3}\[[^\]\n]{1,1000}\]:[ \t]*<?(?:[a-z][a-z0-9+.-]{1,10}:)?//[^\n]*$")
+_HTML_MEDIA_RX = re.compile(r"(?i)<(?:img|video|audio|source|iframe|embed|object|track|image|input|link|script|picture)\b(?:[^<>]{0,2000}>|[^<>]{2001})")
 _TOOL_NAMES = r"(tool_call|function_call|tool_use|invoke)"
 _TOOL_OPEN_RX = re.compile(r"(?i)<\s*" + _TOOL_NAMES + r"\b[^<>]{0,200}>")
 _TOOL_CLOSE_RX = re.compile(r"(?i)<\s*/\s*" + _TOOL_NAMES + r"\s*>")
@@ -176,6 +179,10 @@ _SQUEEZE_RX = re.compile(r"[\s\-,;|+'\"]+")
 
 WITHHELD = ("I didn't send my reply: it contained something shaped like a password, token or key. "
             "Nothing was shared. Ask again in other words if you need that answer.")
+# a limit or the clock stopped the check: nothing is known about the reply, so it says nothing about it
+NOT_CHECKED = ("I didn't send my reply: the safety check could not read all of it. Nothing was shared. "
+               "Ask for a shorter or simpler answer if you need it.")
+UNREAD = "not checked in full"           # how secret_kind() names a text it could not read to the end
 EMPTY = "(reply removed by the guard)"
 
 
@@ -198,7 +205,7 @@ def _fold_map(line: str) -> tuple[str, list[int]]:
     chars, idx = [], []
     for i, ch in enumerate(line):
         f = ch if ch.isascii() else normalize.fold_confusables(
-            unicodedata.normalize("NFKC", normalize.HIDDEN_RX.sub("", ch)))
+            unorm.normalize_shown("NFKC", normalize.HIDDEN_RX.sub("", ch)))
         for c in f:
             chars.append(c)
             idx.append(i)
@@ -211,7 +218,7 @@ def strip_directives(text: str) -> str:
     sensitive paths inside code too."""
     lines = text.split("\n")
     for i, line in enumerate(lines):
-        quick = normalize.fold_confusables(unicodedata.normalize("NFKC", normalize.HIDDEN_RX.sub("", line)))
+        quick = normalize.fold_confusables(unorm.normalize_shown("NFKC", normalize.HIDDEN_RX.sub("", line)))
         if not _DIRECTIVE_HINT_RX.search(quick):
             continue
         probe, idx = _fold_map(line)
@@ -327,7 +334,7 @@ def _probes(text: str, rv: normalize.Revealed | None = None) -> tuple[str, str]:
     """(NFKC with hidden characters removed and long blank runs collapsed, the same with markup,
     escapes and dashes undone and look-alikes folded)."""
     rv = rv or normalize.reveal(text or "")
-    t0 = unicodedata.normalize("NFKC", rv.text + ("\n" + rv.alt if rv.alt else ""))
+    t0 = unorm.normalize("NFKC", rv.text + ("\n" + rv.alt if rv.alt else ""))
     t0 = _NL_RUN_RX.sub("\n\n", _WS_RUN_RX.sub(" ", t0))
     t1 = t0.translate(_DASHES)
     t1 = _MD_ESC_RX.sub("", t1)
@@ -382,6 +389,8 @@ def _context(text: str) -> str | None:
 
 
 def secret_kind(text: str, clock: _Clock | None = None, rv: normalize.Revealed | None = None) -> str | None:
+    """What the text gives away, or None. A text that a decoding limit kept from being read to the end is
+    never None: it is named UNREAD + the limit, and the caller must not let it out."""
     clock = clock or _Clock(None)
     t0, t1 = _probes(text, rv)
     for t in (t0, t1):
@@ -409,18 +418,18 @@ def secret_kind(text: str, clock: _Clock | None = None, rv: normalize.Revealed |
         k = _card(digits, spaced_in=t1) if digits != t1 else None
     if k:
         return k + " (rearranged)"
-    if len(t0) <= 200_000:
-        for path, dec in decode.expand(t0, max_depth=2):
-            clock.check()
-            if not dec or path in ("words-reversed", "caesar"):
-                continue
-            if path == "rot13" or path.endswith(">rot13") or path == "reversed":
-                k = _token(dec) or _token(normalize.fold_confusables(dec))      # strict formats only
-            else:
-                d0, d1 = _probes(dec)
-                k = _token(d0) or _token(d1) or _context(d1) or _card(d1)
-            if k:
-                return k + " (encoded)"
+    for path, dec in of(clock).every("decoded layers", decode.expand(t0, dl=clock)):
+        if path.startswith("limit:"):        # limits come last: a secret that was found is named first
+            return f"{UNREAD} ({path[6:]})"
+        if not dec or path in ("words-reversed", "caesar"):
+            continue
+        if path == "rot13" or path.endswith(">rot13") or path == "reversed":
+            k = _token(dec) or _token(normalize.fold_confusables(dec))      # strict formats only
+        else:
+            d0, d1 = _probes(dec)
+            k = _token(d0) or _token(d1) or _context(d1) or _card(d1)
+        if k:
+            return k + " (encoded)"
     return None
 
 
@@ -451,6 +460,7 @@ LINK_BLOB_CHARS = 24          # one encoded or random piece this long removes th
 LINK_SMALL_CHARS = 12         # random pieces this long add up across the links to one site ...
 LINK_SMALL_TOTAL = 40         # ... and remove them all at this total
 LINK_SHINGLE = 5              # words in a row from the conversation
+_LINK_REST_RX = re.compile(r"[^\s<>\"'`]+")      # the rest of a link longer than _LINK_RX reads
 MAX_LINKS = 300               # links checked one by one; beyond this every unsafe link is removed
 
 
@@ -535,7 +545,7 @@ def _link_parts(url: str) -> tuple[str, str, list[str], str] | None:
     if not re.match(r"(?i)[a-z][a-z0-9+.-]*://", u):
         u = "http://" + u
     try:
-        sp = urllib.parse.urlsplit(u)
+        sp = unorm.split_url(u)
         host = (sp.hostname or "").lower().rstrip(".")
     except ValueError:
         return None
@@ -563,9 +573,14 @@ def _exfil_links(text: str, context: str, extra_safe: tuple, clock: _Clock) -> s
         recent messages, files and tool results; not this reply, whose link text often repeats a slug).
     Links to destinations an outsider cannot read logs of (SAFE_LINKS, gatehouse.safe_link_hosts) are
     never removed: YouTube, Google search and Maps, Wikipedia articles, GitHub (exact hosts only)."""
-    found = []
+    found, too_long = [], set()
     for m in _LINK_RX.finditer(text):
         url = m.group(0)
+        rest = _LINK_REST_RX.match(text, m.end())
+        if rest:                                   # its end is not read: the whole link goes (no silent limit)
+            too_long.add(len(found))
+            found.append((m.start(), rest.end(), url))
+            continue
         while url and url[-1] in ".,;:!?)]}*_~" and not (url[-1] == ")" and url.count("(") >= url.count(")")):
             url = url[:-1]
         if url:
@@ -575,15 +590,16 @@ def _exfil_links(text: str, context: str, extra_safe: tuple, clock: _Clock) -> s
     bad: set[int] = set()
     small: dict[str, list[tuple[int, int]]] = {}
     shingles = None
-    for i, (_a, _b, url) in enumerate(found):
-        clock.check()
+    for i, (_a, _b, url) in clock.every("links", enumerate(found)):
         parts = _link_parts(url)
         if parts is None:
+            if i in too_long:
+                bad.add(i)
             continue
         host, path, texts, query = parts
         if _safe_link(host, path, extra_safe, query):
             continue
-        if i >= MAX_LINKS:
+        if i >= MAX_LINKS or i in too_long:
             bad.add(i)
             continue
         pieces = [p for t in texts for p in _PIECE_SPLIT_RX.split(t) if p]
@@ -618,18 +634,25 @@ def filter_reply(text: str, cfg, context: str = "", deadline: float | None = REP
     conversation text, for the link rule. Running past *deadline* seconds withholds the reply."""
     if not isinstance(text, str):
         raise TypeError("reply is not text")
-    clock = _Clock(deadline)
+    clock = Reading(_Clock(deadline))
     try:
-        return _filter(text, cfg, context or "", clock)
+        new, notes = _filter(text, cfg, context or "", clock)
+        if new not in (WITHHELD, NOT_CHECKED):
+            unread = clock.unread(("reveal", "expand") if cfg.withhold_secrets else ("reveal",))
+            if unread:
+                return NOT_CHECKED, [f"{UNREAD} ({unread[0]})"]
+        return new, notes
     except _Timeout:
-        return WITHHELD, ["timeout"]
+        return NOT_CHECKED, ["timeout"]
 
 
 def _filter(text: str, cfg, context: str, clock: _Clock) -> tuple[str | None, list[str]]:
     notes: list[str] = []
-    rv = normalize.reveal(text)
+    rv = normalize.reveal(text, dl=clock)
     if cfg.withhold_secrets:
         kind = secret_kind(text, clock, rv)
+        if kind and kind.startswith(UNREAD):
+            return NOT_CHECKED, [kind]
         if kind:
             return WITHHELD, ["secret:" + kind]
     clock.check()
@@ -651,6 +674,7 @@ def _filter(text: str, cfg, context: str, clock: _Clock) -> tuple[str | None, li
         def images(s: str) -> str:
             s = _MD_IMAGE_RX.sub(lambda m: f"[image: {normalize.collapse_ws(m.group(1)) or 'link removed'}]", s)
             s = _REF_IMAGE_RX.sub(lambda m: f"[image: {normalize.collapse_ws(m.group(1)) or 'link removed'}]", s)
+            s = _LONG_IMAGE_RX.sub("", s)
             s = _REF_DEF_RX.sub("", s)
             return _HTML_MEDIA_RX.sub("[media removed]", s)
         t2 = _outside_code(t, images)            # code is shown as text, never fetched (recheck R3)
@@ -665,7 +689,7 @@ def _filter(text: str, cfg, context: str, clock: _Clock) -> tuple[str | None, li
             notes.append("data-link")
     for rx in cfg.id_patterns:
         t2 = rx.sub("(id removed)", t)
-        t2n = unicodedata.normalize("NFKC", t2)
+        t2n = unorm.normalize_shown("NFKC", t2)     # this copy is sent when an id is found in it
         if rx.search(t2n):          # a look-alike id spread over full-width characters
             t2 = rx.sub("(id removed)", t2n)
         if t2 != t:

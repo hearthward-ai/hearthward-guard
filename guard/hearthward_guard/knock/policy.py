@@ -65,7 +65,7 @@ import time
 from collections import OrderedDict
 from typing import Any, Mapping
 
-from ..common import compat, messages
+from ..common import compat, messages, reading
 from ..common.config import ConfigError
 from . import config as kconfig
 from . import never, taint, tools
@@ -962,7 +962,9 @@ class Knock:
             except never.Unscannable as e:
                 sk = None
                 wants.append((c.unknown_tools, "unsure", str(e)))
-            if sk:
+            if sk and sk.startswith(_UNREAD):             # too deep or too much to decode
+                wants.append((c.unknown_tools, "unsure", "the request could not be checked in full for secrets"))
+            elif sk:
                 wants.append(("deny", "send", "the request carries what looks like a secret (" + sk + ")"))
         decision, kind, why = "allow", "", ""
         for pol, k, w in wants:
@@ -1090,9 +1092,9 @@ class Knock:
             armed = list(self._armed.items())
         if not armed:
             return []
-        words = tools.path_words(args)[:2000]
+        words = tools.path_words(args)
         try:
-            text = never.flatten(args)[:200_000]
+            text = never.flatten(args)
         except Exception:
             text = ""
         stems = _imported_stems(text) | _imported_stems_on_disk(text, args)
@@ -1243,7 +1245,7 @@ class Knock:
         if not isinstance(args, Mapping):
             return False
         if name in tools.CODE_RUNNERS:
-            words = [w for w in tools.path_words(args)[:300] if "/" in w or "." in w]
+            words = [w for w in tools.path_words(args) if "/" in w or "." in w]
         elif name in tools.LOCAL_SOURCES or name in tools.BUILTIN and tools.BUILTIN[name] == tools.PRIVATE:
             words = tools.arg_paths(args)
         else:
@@ -1699,13 +1701,21 @@ def _autorun_path(args) -> bool:
     return any(_AUTORUN_PATH_RX.search(p) for p in tools.arg_paths(args))
 
 
+_UNREAD = "not checked in full"          # gatehouse.output.UNREAD (that module is loaded late; a test compares)
+
+
 def _net_secret(args) -> str | None:
     """Gatehouse's secret shapes over the text a web tool sends out (review K-01 item 4): the
     whole text and its decoded forms (base64, URL and escape encoding; recheck R-13)."""
     from ..gatehouse.output import secret_kind
     text = never.flatten(args)
-    for form in [text] + never.decoded_forms(text)[:50]:
-        k = secret_kind(form)
-        if k:
+    unread = None
+    for form in [text] + never.decoded_forms(text, 50):
+        rd = reading.Reading()
+        k = secret_kind(form, rd)
+        if k is None and rd.unread(("expand",)):         # "nothing found" counts only when all was read
+            k = _UNREAD
+        if k and not k.startswith(_UNREAD):
             return k
-    return None
+        unread = unread or k                 # a secret found in a later form counts more
+    return unread

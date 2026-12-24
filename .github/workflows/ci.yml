@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2022]
-        python: ["3.10", "3.12", "3.13"]     # 3.10 = documented minimum
+        python: ["3.10", "3.11", "3.12", "3.13"]     # 3.10 = documented minimum
         include:
           - {os: ubuntu-22.04, python: "3.10"}
     steps:
@@ -34,11 +34,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim
       - name: Guard tests (fails if fewer than MIN_TESTS ran; py3.10 exits 0 on zero tests)
         working-directory: guard
-        env: {MIN_TESTS: '984'}    # real count on 2026-12-23; raise when tests are added
+        env: {MIN_TESTS: '1100'}   # real count on 2026-12-24; raise when tests are added
         run: |
           python -I -B -m unittest discover -s tests -t . -v 2>&1 | tee ../unittest.log
           n=$(sed -n 's/^Ran \([0-9][0-9]*\) test.*/\1/p' ../unittest.log | tail -n 1)
           [ -n "$n" ] && [ "$n" -ge "$MIN_TESTS" ] || { echo "only ${n:-0} tests ran (need $MIN_TESTS)"; exit 1; }
+      - name: No reading process left over (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sleep 2
+          if pgrep -f 'threshold/reader\.py|booth_faults\.py' >/dev/null; then echo "a reader outlived the tests"; exit 1; fi
       - name: Bench attack-set tests    # verify locally first: one test needs a venv (parquet); it should skip, not fail
         env: {MIN_TESTS: '89'}     # real count on 2026-11-18
         run: |

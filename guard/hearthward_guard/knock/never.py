@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import json
 import re
 import unicodedata
@@ -20,6 +21,7 @@ import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from ..common import reading, unorm
 from ..common.config import ConfigError
 
 MAX_ARG_CHARS = 200_000
@@ -43,7 +45,7 @@ _NAME_SPLIT = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z])(?=[A-Z])")
 
 def fold(text: str) -> str:
     """NFKC, no format/invisible characters, look-alikes folded, lower case, whitespace collapsed."""
-    t = unicodedata.normalize("NFKC", text)
+    t = unorm.normalize("NFKC", text)
     t = "".join(ch for ch in t if unicodedata.category(ch) not in ("Cf", "Cc", "Mn") or ch in "\n\t")
     t = t.casefold().translate(_CONFUSABLES)
     # Speed depends on this too: several arg_rx rules are only fast because blank runs are gone here.
@@ -59,17 +61,30 @@ def squash(folded: str, leet: bool = True) -> str:
 def name_tokens(raw_name: str) -> tuple[set, tuple]:
     """(word tokens, squashed folded forms) of a tool name; digit look-alikes (m0ney) folded too."""
     f = fold(raw_name)
-    toks = {fold(t) for t in _NAME_SPLIT.split(unicodedata.normalize("NFKC", raw_name)) if t}
+    toks = {fold(t) for t in _NAME_SPLIT.split(unorm.normalize("NFKC", raw_name)) if t}
     toks |= {t for t in re.split(r"[^0-9a-z]+", f) if t}
     toks |= {t.translate(_LEET) for t in toks}
     return toks, (squash(f, leet=False), squash(f))
+
+
+def _to_the_end(fn):
+    """What fn(..., dl) says counts only when everything it began has come to its end (common/reading.py)."""
+    @functools.wraps(fn)
+    def run(*args, **kw):
+        rd = reading.Reading()
+        out = fn(*args, dl=rd, **kw)
+        if rd.unread():
+            raise Unscannable("the request could not be read to its end")
+        return out
+    return run
 
 
 class Unscannable(ValueError):
     """Arguments too large or too deep to check: the caller treats the call as unsure."""
 
 
-def flatten(args) -> str:
+@_to_the_end
+def flatten(args, dl) -> str:
     """Every key and value of the arguments as one text (nested JSON strings opened too)."""
     out: list[str] = []
     size = [0]
@@ -86,43 +101,50 @@ def flatten(args) -> str:
         if depth > MAX_DEPTH or items[0] > MAX_ITEMS:
             raise Unscannable("arguments too deep to check")
         if isinstance(v, Mapping):                 # any mapping, not only dict (review K-11)
-            for k, x in v.items():
+            for k, x in dl.every("names and values", v.items()):
                 add(str(k))
                 walk(x, depth + 1)
         elif isinstance(v, (list, tuple, set, frozenset)):
-            for x in v:
+            for x in dl.every("items", v):
                 walk(x, depth + 1)
         elif isinstance(v, (bytes, bytearray)):
-            add(bytes(v[:MAX_ARG_CHARS]).decode("utf-8", "replace"))
+            if len(v) > MAX_ARG_CHARS:             # bytes, not characters: never cut without a word
+                raise Unscannable("arguments too large to check")
+            add(bytes(v).decode("utf-8", "replace"))
         elif isinstance(v, str):
             add(v)
             s = v.strip()
             if len(s) >= 2 and s[0] in "[{" and s[-1] in "]}":
                 try:
-                    walk(json.loads(s), depth + 1)
-                except (ValueError, RecursionError):
-                    pass
+                    inner = json.loads(s)
+                except ValueError:
+                    return                         # no JSON; its text is in already
+                except RecursionError:
+                    raise Unscannable("arguments too deep to check") from None
+                walk(inner, depth + 1)             # outside the try: its Unscannable must get through
         elif v is None or isinstance(v, (bool, int, float)):
             add(str(v))
         else:
-            add(str(v)[:1000])
+            add(str(v))
 
     walk(args, 0)
     return "\n".join(out)
 
 
 def _printable(b: bytes) -> str | None:
-    try:
-        s = b.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-    if not s or sum(ch.isprintable() or ch in "\n\t" for ch in s) < 0.9 * len(s):
+    s = b.decode("utf-8", "replace")                 # a broken byte must not hide the rest (0.9.5)
+    if not s or sum((ch.isprintable() and ch != "\ufffd") or ch in "\n\t" for ch in s) < 0.9 * len(s):
         return None
     return s
 
 
-def decoded_forms(text: str) -> list[str]:
-    """Extra forms of the text: escapes, URL encoding, base64 and hex segments decoded."""
+_BORDER = " \u9fff "              # kept by fold() and squash(): words of two pieces never run together
+
+
+@_to_the_end
+def decoded_forms(text: str, most: int = 200, *, dl) -> list[str]:
+    """Extra forms of the text: escapes, URL encoding, base64 and hex segments decoded. All of them are
+    returned: *most* one by one, any further ones as one text (many small texts would be slow)."""
     forms = []
     if "\\" in text:
         def _u(m):
@@ -139,24 +161,22 @@ def decoded_forms(text: str) -> list[str]:
         u = urllib.parse.unquote_plus(urllib.parse.unquote_plus(text))
         if u != text:
             forms.append(u)
-    for m in list(_B64.finditer(text))[:200]:
-        seg = m.group(0)
-        for fn in (base64.b64decode, base64.urlsafe_b64decode):
+    for m in dl.every("base64", _B64.finditer(text)):
+        seg, both = m.group(0), {}
+        for fn in (base64.b64decode, base64.urlsafe_b64decode):      # both: they can read one piece differently
             try:
-                s = _printable(fn(seg + "=" * (-len(seg) % 4)))
+                both[_printable(fn(seg + "=" * (-len(seg) % 4)))] = None
             except (binascii.Error, ValueError):
-                s = None
-            if s:
-                forms.append(s)
-                break
-    for m in list(_HEX.finditer(text))[:200]:
+                pass
+        forms += [s for s in both if s]
+    for m in dl.every("hex", _HEX.finditer(text)):
         try:
             s = _printable(bytes.fromhex(m.group(0)))
         except ValueError:
             s = None
         if s:
             forms.append(s)
-    return forms
+    return forms if len(forms) <= most else forms[:most] + [_BORDER.join(forms[most:])]
 
 
 @dataclass(frozen=True)
@@ -166,13 +186,14 @@ class ArgView:
     squashed: tuple       # separator-free forms
 
 
-def view(args) -> ArgView:
+@_to_the_end
+def view(args, dl) -> ArgView:
     raw = flatten(args)
     base = [raw] + decoded_forms(raw)
-    for extra in list(base[1:]):
-        base += decoded_forms(extra)[:20]     # one more layer (e.g. base64 inside URL encoding)
+    for extra in dl.every("second layer", list(base[1:])):
+        base += decoded_forms(extra, 20)     # one more layer (e.g. base64 inside URL encoding)
     texts, sq = [], []
-    for t in base:
+    for t in dl.every("forms", base):
         f = fold(t)
         texts.append(f)
         texts.append(_WS.sub(" ", _SHELL_NOISE.sub("", f)))
@@ -427,21 +448,22 @@ def check(rules, raw_name: str, args, executes: bool, reads_only: bool, acts: bo
     return None if r is None else (r[0].rid, r[0].label)
 
 
-def check_rule(rules, raw_name: str, args, executes: bool, reads_only: bool, acts: bool = True):
+@_to_the_end
+def check_rule(rules, raw_name: str, args, executes: bool, reads_only: bool, acts: bool = True, *, dl):
     """-> (rule, matched on the name?) of the first matching rule, or None.
     executes: the tool can act on other systems (class act+source or unknown); plain "act" tools
     (write a file, save a memory) only get the "all" rules, so a note that mentions paying a bill
     is fine. reads_only: class "read" (no argument rules). Raises Unscannable when the arguments
     cannot be checked."""
     toks, sq = name_tokens(raw_name)
-    for r in rules:
-        if r.match_name(raw_name, toks, sq):
-            return r, True
+    named = [r for r in dl.every("rules for names", rules) if r.match_name(raw_name, toks, sq)]
+    if named:
+        return named[0], True
     if reads_only:
         return None
-    av = None
-    for r in rules:
-        if not (r.arg_rx or r.arg_squashed or r.card_numbers):
+    av = hit = None
+    for r in dl.every("rules for arguments", rules):        # to the end, so "no rule fits" is proved
+        if hit is not None or not (r.arg_rx or r.arg_squashed or r.card_numbers):
             continue
         if r.arg_scope == "exec" and not executes:
             continue
@@ -450,8 +472,8 @@ def check_rule(rules, raw_name: str, args, executes: bool, reads_only: bool, act
         if av is None:
             av = view(args)
         if r.match_args(av):
-            return r, False
-    return None
+            hit = r
+    return None if hit is None else (hit, False)
 
 
 _OBFUSCATION = _rx(r"\bbase64\s+(-d|--decode|-D)\b", r"\bb64decode\b", r"\bxxd\s+-r\b", r"\bopenssl\s+(enc\s+)?-d\b",
@@ -463,7 +485,8 @@ _OBFUSCATION = _rx(r"\bbase64\s+(-d|--decode|-D)\b", r"\bb64decode\b", r"\bxxd\s
                    r"codecs\.decode\([^)]*rot", r"\batob\s*\(", r"\bunhexlify\b", r"bytes\.fromhex")
 
 
-def obfuscated(args) -> bool:
+@_to_the_end
+def obfuscated(args, dl) -> bool:
     """Encoded or decode-then-run content in a code-running tool's arguments ("unsure")."""
-    av = view(args)
-    return any(rx.search(t) for t in av.texts for rx in _OBFUSCATION)
+    texts = view(args).texts
+    return any([any(rx.search(t) for t in texts) for rx in dl.every("signs of encoding", _OBFUSCATION)])

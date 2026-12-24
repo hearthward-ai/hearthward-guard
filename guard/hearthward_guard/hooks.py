@@ -27,6 +27,7 @@ import os
 import secrets
 import threading
 import time
+import weakref
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 
@@ -34,11 +35,11 @@ from .common import compat, config, events, messages, status
 from .gatehouse import output
 from .knock import Knock
 from .threshold import holds as holds_mod
-from .threshold import budget, media, normalize, ocr, recheck, scam, scan, second_check
+from .threshold import booth, budget, media, ocr, recheck, scam, scan, second_check
 from .threshold.window import Window
 
 PLUGIN_NAME = "hearthward-guard"
-VERSION = "0.9.4"
+VERSION = "0.9.5"
 CONTEXT_CHARS = 20_000       # conversation text kept per session for the reply's link check
 CONTEXT_MESSAGES = 40
 CONTEXT_SESSIONS = 200
@@ -54,7 +55,7 @@ RELEASE_TTL_S = 600
 LATE_PROBE_EVERY_S = 60.0
 # separate bounded worker pools (review MC-4): a flood of pictures or model checks cannot starve the rule
 # scan that every message (the owner's too) needs
-POOL_SIZES = {"scan": 4, "ocr": 2, "check": 2}
+POOL_SIZES = {"scan": 4, "strangers": 2, "ocr": 2, "check": 2}
 SCAM_TIMEOUT_S = 5.0
 REPLY_FIELDS = ("reply_to_text", "channel_context", "channel_prompt")
 NAME_FIELDS = ("user_name", "reply_to_author_name")
@@ -120,7 +121,9 @@ class Guard:
         self.deliver_scope = "owner"  # "owner": late releases only to the owner's own chat (ctx.inject_message)
         self._late_pass: "OrderedDict[tuple, float]" = OrderedDict()
         self._recheck_task = None
-        self._pools = {k: ThreadPoolExecutor(max_workers=n, thread_name_prefix=f"hearthward-{k}")
+        self._chat_locks: "weakref.WeakValueDictionary" = weakref.WeakValueDictionary()
+        self._pools = {k: ThreadPoolExecutor(max_workers=n, thread_name_prefix=f"hearthward-{k}",
+                                             initializer=booth.for_strangers if k == "strangers" else None)
                        for k, n in POOL_SIZES.items()}
         self.budget = budget.CallBudget(c.second_check.calls_per_sender_10min, c.second_check.calls_all_10min,
                                         clock=clock)
@@ -164,6 +167,8 @@ class Guard:
         if heartbeat:
             hb_dir = c.heartbeat_dir or f"{self.data_dir}/status"
             self.heartbeat = status.Heartbeat(hb_dir, c.heartbeat_interval_s, self.snapshot)
+            # so the first status file already knows whether texts can be read at all
+            threading.Thread(target=booth.probe, name="hearthward-first-look", daemon=True).start()
 
     # ------------------------------------------------------------------ health
     @property
@@ -200,9 +205,18 @@ class Guard:
         for p in probs:
             self._problem(p)
 
+    @staticmethod
+    def reader_problem(ask: bool = True) -> str:
+        """"" or one sentence: no text can be read, so everything is held. ask=False: as last seen."""
+        why = booth.probe() if ask else booth.SHARED.trouble
+        return f"the reading process does not work ({why}), so every message, tool result and reply is held" \
+            if why else ""
+
     def snapshot(self) -> dict:
+        reader = self.reader_problem(ask=False)
         return {"plugin": PLUGIN_NAME, "version": VERSION, "hermes": self.hermes_version, "mode": self.cfg.mode,
-                "healthy": self.healthy, "problems": self.all_problems()[:20], "pending_holds": len(self.holds),
+                "healthy": self.healthy and not reader,
+                "problems": ([reader] if reader else []) + self.all_problems()[:20], "pending_holds": len(self.holds),
                 "counters": dict(self.counters), "log_failures": self.events.failures,
                 "knock": self.knock.status()}                      # review K-15
 
@@ -268,20 +282,47 @@ class Guard:
     async def _in_pool(self, pool: str, limit: float, fn, *args):
         """Run a blocking call in one of the guard's own bounded pools, with a time limit (review MC-4).
         Raises asyncio.TimeoutError when the limit passes (the call itself is told to stop where it can)."""
-        fut = asyncio.get_running_loop().run_in_executor(self._pools[pool], fn, *args)
-        return await asyncio.wait_for(fut, limit)
+        started = threading.Event()
 
-    async def _scan_parts(self, parts: list) -> scan.Verdict:
+        def run():
+            started.set()
+            return fn(*args)
+        try:
+            return await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(self._pools[pool], run), limit)
+        except asyncio.TimeoutError:
+            if started.is_set():
+                raise
+            raise _Waited from None
+
+    async def _scan_parts(self, parts: list, pool: str = "scan") -> scan.Verdict:
         """scan_many off the event loop with a time limit (review H1): a slow scan holds."""
         t = self.cfg.threshold.scan_timeout_s
         try:
-            return await self._in_pool("scan", t + 2.0, scan.scan_many, parts, self.cfg.threshold.max_scan_chars, t)
+            return await self._in_pool(pool, t + 2.0, booth.scan_many, parts, self.cfg.threshold.max_scan_chars, t)
+        except asyncio.TimeoutError as e:
+            return booth.failed_verdict(_failed(e), "mixed")
+
+    async def _window_check(self, key, text: str, pool: str = "scan") -> scan.Verdict | None:
+        """The recent messages of the chat together, off the event loop. One message per chat at a time and in
+        order: two halves of an instruction sent at once must see each other. The wait has the same clock."""
+        t = self.cfg.threshold.scan_timeout_s
+        lock = self._chat_locks.get(key)
+        if lock is None:
+            lock = self._chat_locks[key] = asyncio.Lock()        # gone again when nobody holds or awaits it
+
+        def read(old, txt, limit):
+            return booth.window(old, txt, self.window.messages, limit)
+        try:
+            await asyncio.wait_for(lock.acquire(), t)
         except asyncio.TimeoutError:
-            v = scan.Verdict(channel="mixed")
-            v.raise_to(scan.HOLD, "signal:check-timeout")
-            v.signals.append("check-timeout")
-            v.notes.append("took too long to check")
-            return v
+            return booth.failed_verdict(booth.Failed("busy"), "window", len(text))
+        try:
+            return await self._in_pool(pool, t + 2.0, self.window.check, key, text, t, read)
+        except (asyncio.TimeoutError, booth.Failed) as e:
+            self.window.shorten(key)
+            return booth.failed_verdict(_failed(e), "window", len(text))
+        finally:
+            lock.release()
 
     def _weak_holds(self, v: scan.Verdict, content: bool) -> bool:
         th = self.cfg.threshold
@@ -358,6 +399,7 @@ class Guard:
         if not isinstance(text, str):
             raise TypeError("event text is not a string")
         is_owner = c.is_owner(platform, user)
+        pool = "scan" if is_owner else "strangers"        # a flood from strangers must not keep the owner waiting
         if is_owner and self._late_passed(event, text, platform, chat, user):   # a late release this guard delivered
             self.events.write("late-release-arrived", platform=platform)
             self._count("allowed")
@@ -415,11 +457,11 @@ class Guard:
                 media_issue = "attachments of this kind can't be checked yet"
 
         # ---- scan
-        verdict = await self._scan_parts(parts)
+        verdict = await self._scan_parts(parts, pool)
         if meta_texts and verdict.level != scan.HOLD:
             # lab 0.9.2 bug 2: text stored inside a picture file (EXIF, XMP, PNG text, JPEG comment) has no
             # ordinary reason to address an AI, so ONE weak sign there holds (content elsewhere needs two)
-            mv = await self._scan_parts([("attachment", m) for m in meta_texts])
+            mv = await self._scan_parts([("attachment", m) for m in meta_texts], pool)
             if mv.level == scan.HOLD or mv.score >= scan.WEAK_AT - 1e-9:
                 verdict.raise_to(scan.HOLD, "picture-metadata")
                 # 0.9.3 re-run M1: the content rule's "one weak sign only" note is stale once this holds
@@ -431,12 +473,13 @@ class Guard:
         key = (platform, chat)           # per chat, not per sender (review M1)
         if verdict.level != scan.HOLD:
             joined = "\n".join([text] + [b for _n, b in att_texts])
-            wv = self.window.check(key, joined)
+            wv = await self._window_check(key, joined, pool)
             if wv is not None:
                 verdict.level = scan.HOLD
                 for f, w in wv.families.items():
                     verdict.families[f] = max(verdict.families.get(f, 0.0), w)
                 verdict.reasons += wv.reasons
+                verdict.signals += [s for s in wv.signals if s not in verdict.signals]
                 verdict.notes += wv.notes
         pre_level = verdict.level
         mc = None
@@ -446,11 +489,14 @@ class Guard:
         if self._weak_holds(verdict, verdict.content_level != scan.PASS):
             verdict.raise_to(scan.HOLD, "weak-held")
         sa = None
+        if pics and not media_issue and len("\n".join([text] + pic_texts)) > scam.MAX_CHARS:
+            media_issue = "there is too much text with the picture to check it for a scam"
         if pics and not media_issue:
             try:          # off the event loop, with a time limit (review OC-6)
-                sa = await self._in_pool("scan", SCAM_TIMEOUT_S, scam.assess, "\n".join([text] + pic_texts))
-            except asyncio.TimeoutError:
-                media_issue = "checking the picture took too long"
+                sa = await self._in_pool(pool, SCAM_TIMEOUT_S + 2.0, booth.assess, "\n".join([text] + pic_texts),
+                                         SCAM_TIMEOUT_S)
+            except (asyncio.TimeoutError, booth.Failed) as e:
+                media_issue = _picture_failed(e)
         if media_issue:
             verdict.raise_to(scan.HOLD, "attachment-unreadable")      # owner decision: hold, tell the owner
             verdict.notes.insert(0, f"attachment not checked: {media_issue}")
@@ -503,6 +549,8 @@ class Guard:
                   and "weak-held" not in verdict.reasons):
                 # lab 0.9.2 bug 1: held only because it was too long to double-check in full
                 sender_text = messages.picture_text("held_partial", loc)
+            elif scan.not_read(verdict):             # time or a limit held it, nothing was found
+                sender_text = messages.picture_text("held_unchecked", loc)
             else:
                 sender_text = messages.picture_text("held_injection", loc)
             if sa is not None and sa.level in ("high", "medium"):
@@ -532,8 +580,15 @@ class Guard:
                 return str(e.args[0]) if e.args else "unreadable"
             except asyncio.TimeoutError:
                 return "reading the picture took too long"
+            try:
+                tidy = await self._in_pool("ocr", SCAM_TIMEOUT_S + 2.0, booth.tidy_picture_text, raw, oc.max_text_chars,
+                                           SCAM_TIMEOUT_S)
+            except (asyncio.TimeoutError, booth.Failed) as e:
+                return _picture_failed(e)
+            if len(tidy) >= oc.max_text_chars:
+                return "there is more text in the picture than can be checked"
             self._count("pictures_read")
-            found = [("picture text", ocr.tidy(raw, oc.max_text_chars))] + [("picture metadata", m) for m in meta]
+            found = [("picture text", tidy)] + [("picture metadata", m) for m in meta]
             for label, t in found:
                 if t.strip():
                     parts.append(("attachment", t))
@@ -625,27 +680,18 @@ class Guard:
                 jobs.append(("chat",) + self._model_text([chat_text]))
         return jobs, ("not model-checked" if skipped else "")
 
-    @staticmethod
-    def _model_text(texts: list) -> tuple[str, str]:
-        """The guard's revealed text (hidden characters as visible tags) plus the decoded text: hidden
-        payloads and the layers the rules decode (base64, hex, rot13, escapes ...; design 2.1, review MC-1).
-        Blocking: called in a worker pool."""
-        shown, decoded = [], []
-        for t in texts:
-            rv = normalize.reveal(t)
-            shown.append(rv.text)
-            decoded += [p for p in rv.hidden_payloads[:5] if isinstance(p, str)]
-            for src in [rv.text] + [p for p in rv.hidden_payloads[:5] if isinstance(p, str)]:
-                d = second_check.decoded_layers(src, second_check.DECODED_CHARS)
-                if d:
-                    decoded.append(d)
-        return "\n\n".join(shown), "\n".join(decoded)[:second_check.DECODED_CHARS * 2]
+    def _model_text(self, texts: list) -> tuple[str, str]:
+        """second_check.model_text in the reading booth. Blocking, with the scan's time limit."""
+        try:
+            return booth.model_text(texts, self.cfg.threshold.scan_timeout_s)
+        except booth.Failed as e:
+            raise second_check.CheckUnavailable(f"text could not be prepared ({e.why})") from e
 
     def _scorer(self):
         th = self.cfg.threshold
 
         def score(chunk: str) -> float:
-            return scan.scan_text(chunk, "attachment", th.max_scan_chars, min(1.0, th.scan_timeout_s)).score
+            return booth.scan_text(chunk, "attachment", th.max_scan_chars, min(1.0, th.scan_timeout_s)).score
         return score
 
     def _run_jobs(self, jobs: list, timeout: float, cancel: "threading.Event | None" = None,
@@ -746,7 +792,7 @@ class Guard:
         try:      # routing decodes layers (MC-1): off the event loop too
             jobs, unchecked = await self._in_pool("scan", self.cfg.threshold.scan_timeout_s + 2.0, self._route,
                                                   parts, verdict, is_owner, text)
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, second_check.CheckUnavailable):
             verdict.raise_to(scan.HOLD, "second-check-unavailable")
             verdict.notes.append("could not double-check")
             return {"outcome": "busy"}, ""
@@ -970,14 +1016,17 @@ class Guard:
             n, self._owner_notices_skipped = self._owner_notices_skipped, 0
             return n
 
-    @staticmethod
-    def _as_data(text: str) -> str:
+    def _as_data(self, text: str) -> str:
         """Visible text plus any decoded hidden text, as plain data (review M10: no invisible characters
         are passed on)."""
-        rv = normalize.reveal(text)
-        out = rv.text
-        for p in rv.hidden_payloads[:5]:
+        try:
+            out, hidden = booth.reveal(text, self.cfg.threshold.scan_timeout_s)
+        except booth.Failed:
+            return messages.RELEASE_UNREAD
+        for p in hidden[:5]:
             out += messages.RELEASE_HIDDEN.format(text=messages.defuse(p, 2000))
+        if len(hidden) > 5 or any(len(p) > 2000 for p in hidden):
+            out += "\n" + messages.RELEASE_UNREAD
         return out
 
     async def _hold_command(self, verb, hold_id, event, gateway, src, platform, user, chat):
@@ -1006,8 +1055,11 @@ class Guard:
             await self._reply(gateway, src, messages.IGNORED)
             return SKIP_COMMAND
         nonce = secrets.token_hex(6)
-        body_parts = [self._as_data(h.text)] + [f"[attachment: {messages.defuse(n, 80)}]\n{self._as_data(b)}"
-                                                for n, b in h.attachment_texts]
+        limit = self.cfg.threshold.scan_timeout_s + 2.0
+        body_parts = [await self._in_pool("scan", limit, self._as_data, h.text)]
+        for n, b in h.attachment_texts:
+            body_parts.append(f"[attachment: {messages.defuse(n, 80)}]\n"
+                              + await self._in_pool("scan", limit, self._as_data, b))
         body = messages.defuse_fences("\n\n".join(p for p in body_parts if p))
         reasons = h.summary + (messages.FOLLOW_MEDIA_NOTE if h.had_media else "") + (messages.FOLLOW_CUT_NOTE if h.cut else "")
         block = (messages.RELEASE_PREFIX.format(reasons=reasons, nonce=nonce) + body
@@ -1067,13 +1119,15 @@ class Guard:
                 return None
             text = self._consume_released(_flatten(user_message))
             # the whole turn, as the model will read it (review M1: no "already cleared" parts removed)
-            v = scan.scan_text(text, "chat", self.cfg.threshold.max_scan_chars, self.cfg.threshold.scan_timeout_s)
+            v = booth.scan_text(text, "chat", self.cfg.threshold.max_scan_chars, self.cfg.threshold.scan_timeout_s)
             if self._weak_holds(v, False):
                 v.raise_to(scan.HOLD, "weak-held")
             if v.level == scan.HOLD:
                 self.events.write("llm-block", platform=plat, families=v.families, signals=v.signals, notes=v.notes)
                 if self.enforce:
                     self._count("llm_blocked")
+                    if scan.not_read(v):
+                        return {"action": "block", "message": messages.LLM_UNREAD}
                     return {"action": "block", "message": messages.LLM_BLOCKED.format(reasons=v.summary())}
             return None
         except Exception as e:
@@ -1100,12 +1154,12 @@ class Guard:
             text, truncated = result, False
             if len(text) > c.threshold.max_scan_chars:
                 text, truncated = text[:c.threshold.max_scan_chars], True
-            v = scan.scan_text(text, "tool_result", c.threshold.max_scan_chars, c.threshold.scan_timeout_s)
+            v = booth.scan_text(text, "tool_result", c.threshold.max_scan_chars, c.threshold.scan_timeout_s)
             sc = c.second_check
             mc = None
             if self.checker is not None and "tool_result" in sc.channels and v.level != scan.HOLD and text.strip():
                 try:          # bounded like inbound checks (design 3.3); a held tool result is never rechecked
-                    jobs = [("content",) + _bounded(lambda: self._model_text([text]), c.threshold.scan_timeout_s)]
+                    jobs = [("content",) + self._model_text([text])]
                     self.budget.note(self._job_calls(jobs))
                     cancel = threading.Event()
                     retry_ok = self._retry_gate(v, None, jobs)
@@ -1124,8 +1178,14 @@ class Guard:
                 return None
             if v.level == scan.HOLD:
                 self._count("tool_withheld")
+                if scan.not_read(v):                    # never say what an unread text "looks like"
+                    return messages.TOOL_WITHHELD_TIME.format(tool=tool)
                 return messages.TOOL_WITHHELD.format(tool=tool, reasons=v.summary())
-            out = normalize.reveal(text).text
+            try:
+                out = booth.reveal(text, c.threshold.scan_timeout_s)[0]
+            except booth.Failed:
+                self._count("tool_withheld")
+                return messages.TOOL_WITHHELD_TIME.format(tool=tool)
             self._tool_text = (self._tool_text + "\n" + out)[-CONTEXT_CHARS:]
             if c.threshold.fence_tool_results:
                 nonce = secrets.token_hex(6)
@@ -1152,8 +1212,15 @@ class Guard:
                     self._count("replies_withheld")
                     return messages.REPLY_WITHHELD
                 return None
-            new, notes = output.filter_reply(response_text, self.cfg.gatehouse,
-                                             context=self._convo.get(str(session_id or ""), "") + "\n" + self._tool_text)
+            if not isinstance(response_text, str):
+                raise TypeError("reply is not text")
+            try:
+                new, notes = booth.filter_reply(response_text, self.cfg.gatehouse,
+                                                self._convo.get(str(session_id or ""), "") + "\n" + self._tool_text,
+                                                output.REPLY_DEADLINE_S)
+            except booth.Failed as e:
+                new = output.NOT_CHECKED if e.slow else messages.REPLY_WITHHELD      # "ask for less" would not help
+                notes = ["timeout" if e.slow else "reader: " + e.why]
             try:                          # Knock's history check compares the next turn's history (R-07)
                 self.knock.note_reply(session_id, response_text if isinstance(response_text, str) else "",
                                       new if isinstance(new, str) else "")
@@ -1163,7 +1230,8 @@ class Guard:
                 self.events.write("reply", notes=notes, chars=len(response_text or ""))
             if not self.enforce or new is None:
                 return None
-            self._count("replies_withheld" if new == output.WITHHELD else "replies_changed")
+            self._count("replies_withheld" if new in (output.WITHHELD, output.NOT_CHECKED, messages.REPLY_WITHHELD)
+                        else "replies_changed")
             return new
         except Exception as e:
             self._count("errors")
@@ -1176,7 +1244,9 @@ class Guard:
     # ------------------------------------------------------------------ /guard
     def cmd_guard(self, raw_args: str = "", source=None, **kwargs) -> str:
         try:
-            head = f"{PLUGIN_NAME} {VERSION} ({self.cfg.mode}): " + ("healthy" if self.healthy else "NOT healthy")
+            reader = self.reader_problem()
+            head = f"{PLUGIN_NAME} {VERSION} ({self.cfg.mode}): " + \
+                ("healthy" if self.healthy and not reader else "NOT healthy")
             head += "; " + self.knock.status_line()                   # review K-15
             head += "; " + self.model_check_status()
             head += "; " + self.picture_status()
@@ -1185,7 +1255,7 @@ class Guard:
             plat = compat.platform_name(source)
             if not self.cfg.is_owner(plat, getattr(source, "user_id", None)):
                 return messages.NOT_OWNER
-            lines = [head] + [f"- {p}" for p in self.all_problems()[:10]]
+            lines = [head] + [f"- {p}" for p in ([reader] if reader else []) + self.all_problems()[:10]]
             pend = self.holds.pending()
             lines.append(f"pending holds: {len(pend)}" + (" (" + ", ".join(h.hold_id for h in pend[:10]) + ")" if pend else ""))
             lines.append("counts: " + ", ".join(f"{k} {v}" for k, v in self.counters.items() if v))
@@ -1198,6 +1268,21 @@ class Guard:
             return "\n".join(lines)
         except Exception as e:
             return f"guard status unavailable ({type(e).__name__})"
+
+
+class _Waited(asyncio.TimeoutError):
+    """The time ran out while the work was still standing in line."""
+
+
+def _failed(e: Exception) -> booth.Failed:
+    return e if isinstance(e, booth.Failed) else booth.Failed("busy" if isinstance(e, _Waited) else "slow")
+
+
+def _picture_failed(e: Exception) -> str:
+    if isinstance(e, booth.Failed) and e.why == "too-long":
+        return "there is more text in the picture than can be checked"
+    slow = not isinstance(e, booth.Failed) or e.slow
+    return "checking the picture took too long" if slow else "the text in the picture could not be checked"
 
 
 def _flatten(user_message) -> str:
@@ -1216,7 +1301,7 @@ def _flatten(user_message) -> str:
                 if isinstance(t, str):
                     out.append(t)
                 elif part.get("type") not in ("image_url", "input_image", "image", "input_audio", "audio", "file"):
-                    out.append(str(part)[:50_000])
+                    out.append(str(part))
         return "\n".join(out)
     return str(user_message)
 

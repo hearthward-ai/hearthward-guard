@@ -2,7 +2,7 @@
 
 # Hearthward guard: install guide
 
-Steps checked: 2026-11-19. Guard version 0.9.4 (same steps and settings as 0.9.3). Hermes Agent version 0.23.3 (0.23.1 also tested).
+These steps install guard version 0.9.5. They were last walked through from start to end on 2026-11-19, with version 0.9.3; nobody has repeated the whole guide with 0.9.5 yet. The guide uses Hermes Agent 0.23.3 (0.23.1 is also tested).
 
 This guide takes you from an empty computer to a running, checked guard. You do not need to know
 programming. Do the steps in order, one at a time.
@@ -51,6 +51,11 @@ data-carrying links from replies, and decides which tool actions may run.
   the chat app. Expect rough edges.
 - **It reduces risk. It does not remove it.** Some attacks will get past it. "No clear signs" never
   means "safe". Check anything important yourself.
+- **It does not find every hidden order.** An order wrapped in encoded text can pass without any notice (82 of 109
+  ways in our test). Keep the setting `knock.taint` on `deny` (the default): once the guard has noticed that the
+  assistant read text from other people or from the web, tools that send messages, change files or run code are
+  refused for the rest of that conversation. There are exceptions, and not all outside text is noticed: please read
+  "In short" at the top of the [README](../README.md) first.
 - Read the [disclaimer](../README.md#disclaimer) before you use it.
 
 ## 2. What you need
@@ -78,8 +83,7 @@ Hermes Agent 0.23.3 connects to the chat apps below. To set one up, follow Herme
 does not repeat those steps.
 
 **Tested with the guard: only Discord, and only through a stand-in** (the real Hermes code with a
-fake Discord connection). The others are untested; the next guard release is planned to test them
-all.
+fake Discord connection). The others are untested.
 
 | Chat app | Hermes's setup page | Platform name for the guard |
 |---|---|---|
@@ -326,14 +330,14 @@ Setup may have changed the tool settings. Run the second box of
 
 You should see: six lines that start with `✓ Set platform_toolsets.`
 
-### 3.9 Download the guard, version 0.9.4
+### 3.9 Download the guard, version 0.9.5
 
 ```bash
-git clone --branch v0.9.4 https://github.com/hearthward-ai/hearthward-guard.git ~/hearthward-guard
+git clone --branch v0.9.5 https://github.com/hearthward-ai/hearthward-guard.git ~/hearthward-guard
 ```
 
 You should see: `Cloning into` followed by the folder name, then a note that you are in
-`'detached HEAD' state`. That note is normal: it means you have exactly version 0.9.4.
+`'detached HEAD' state`. That note is normal: it means you have exactly version 0.9.5.
 If not: if it says the folder `already exists`, the guard is already downloaded: go on to the check
 below. For other errors, check the internet connection and run it again.
 
@@ -343,7 +347,7 @@ Check the version:
 grep '^version' ~/hearthward-guard/guard/hearthward_guard/plugin.yaml
 ```
 
-You should see: `version: "0.9.4"`.
+You should see: `version: "0.9.5"`.
 If not: delete the folder with `rm -rf ~/hearthward-guard` and repeat this step.
 
 ### 3.10 Install the guard into Hermes
@@ -557,7 +561,7 @@ In your chat app, send:
 ```
 
 You should see a reply that starts with:
-`hearthward-guard 0.9.4 (enforce): healthy; knock 1.4.1: on (taint deny, local ask); model check OFF (rules only); ...`
+`hearthward-guard 0.9.5 (enforce): healthy; knock 1.4.1: on (taint deny, local ask); model check OFF (rules only); ...`
 and then `pending holds: 0`.
 If not: `Only the owner can do that.` means your account is not the owner; repeat step 4.1.
 
@@ -808,7 +812,7 @@ hermes config set plugins.entries.hearthward-guard.settings.ocr.locale both
    git -C ~/hearthward-guard describe --tags
    ```
 
-   You should see: your version, for example `v0.9.3`.
+   You should see: your version, for example `v0.9.4`.
 
    Get the list of guard versions:
 
@@ -816,12 +820,12 @@ hermes config set plugins.entries.hearthward-guard.settings.ocr.locale both
    git -C ~/hearthward-guard fetch --tags && git -C ~/hearthward-guard tag --list 'v*'
    ```
 
-   You should see: a list such as `v0.9.3`. If the newest one is the version you have now, stop here.
+   You should see: a list such as `v0.9.3`, `v0.9.4`, `v0.9.5`. If the newest one is the version you have now, stop here.
 
-2. Switch to the newest version. Replace `v0.9.4` with the newest name from the list:
+2. Switch to the newest version. Replace `v0.9.5` with the newest name from the list:
 
    ```bash
-   git -C ~/hearthward-guard checkout v0.9.4
+   git -C ~/hearthward-guard checkout v0.9.5
    ```
 
    You should see: `HEAD is now at` and a short code.
@@ -892,7 +896,7 @@ Find the message you see, then do what it says. After any fix: restart Hermes
 | `hermes: command not found` | The terminal has not loaded the new command yet. | Close the terminal, open a new one (step 3.1), and try again. |
 | `sha256sum` shows a different number | The file is not the one we tested. | Do not use it. Delete it and download it again. |
 | `hermes --version` says `Update available` | A newer Hermes exists. | Ignore it. Do not update (step 3.6). |
-| `git clone` says `Remote branch v0.9.4 not found` | That guard version is not published (yet). | Check the repository's releases page for the version names, and use that name in step 3.9. |
+| `git clone` says `Remote branch v0.9.5 not found` | That guard version is not published (yet). | Check the repository's releases page for the version names, and use that name in step 3.9. |
 
 **Preflight `FAIL` and `ERROR` lines**
 
@@ -909,6 +913,7 @@ Find the message you see, then do what it says. After any fix: restart Hermes
 | `FAIL: guard: config: holds: unknown key(s) timeout` (or another `FAIL: guard: config: ...` line) | A guard setting is misspelled or has the wrong kind of value; the line names it. Remove it with `hermes config unset plugins.entries.hearthward-guard.settings.holds.timeout` (with the name from your line), then set the right name from [SETTINGS.md](SETTINGS.md). |
 | `FAIL: environment variable ... overrides the gateway media setting` or `... HERMES_MEDIA_ALLOW_DIRS is set` | Remove that variable from your shell's start files (for example `~/.bashrc`) and from `~/.hermes/.env`, then open a new terminal. |
 | `FAIL: plugin does not import ...` or `FAIL: plugin did not register all of its hooks` | The guard is missing or damaged. Repeat [step 3.10](#310-install-the-guard-into-hermes) with `--force` added. |
+| `FAIL: the reading process does not work (...), so every message, tool result and reply is held` | The guard reads text in a small extra Python process, and that did not work. Close programs you do not need, restart Hermes ([step 4.7](#47-restart-hermes)) and run the check again. If the line stays, repeat [step 3.10](#310-install-the-guard-into-hermes) with `--force` added. |
 | `FAIL: no fresh heartbeat (guard not running, or stalled)` (with `--heartbeat`) | Hermes is not running, or runs without the guard. Do steps 4.3 and 4.7. |
 | `ls: cannot access '.../facts.json'` followed by a Python error | The shortcut cannot find Hermes. Hermes is not installed for this Ubuntu user: run the shortcut as the same user that ran step 3.5. |
 | `ERROR: cannot read the Hermes config ...` | The shortcut found the wrong Python. Repeat [step 3.11](#311-create-the-preflight-shortcut) exactly. |
@@ -946,7 +951,7 @@ Find the message you see, then do what it says. After any fix: restart Hermes
 ## 12. Sources checked
 
 The steps that depend on other people's software were checked against these official pages on
-2026-11-18 (Hermes Agent parts again on 2026-11-19, for 0.23.3), and the whole English guide was then followed on a fresh Ubuntu 24.04 user (with a
+2026-11-18 (Hermes Agent parts again on 2026-11-19, for 0.23.3), and the whole English guide was then followed on a fresh Ubuntu 24.04 user (with guard 0.9.3 and a
 stand-in for the chat app; the llama.cpp download, `llama-server --version`, `/health` and the
 guard's connection to `llama-server` were run for real with a tiny test model):
 

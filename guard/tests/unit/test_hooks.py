@@ -13,7 +13,7 @@ import hearthward_guard
 from hearthward_guard import hooks
 from hearthward_guard.common import compat, messages
 from hearthward_guard.gatehouse import output
-from hearthward_guard.threshold import scan, second_check
+from hearthward_guard.threshold import booth, scan, second_check
 
 SKIPS = (hooks.SKIP_HELD, hooks.SKIP_ERROR, hooks.SKIP_DOWN, hooks.SKIP_MEDIA, hooks.SKIP_COMMAND)
 
@@ -308,7 +308,7 @@ class TestSecondCheckWiring(Base):
 
 class TestFailClosed(Base):
     def test_dispatch_exception_skips_and_tells_once(self):
-        with mock.patch.object(scan, "scan_many", side_effect=RuntimeError("boom")):
+        with mock.patch.object(booth, "scan_many", side_effect=RuntimeError("boom")):
             self.assertEqual(self.d(ev("hi")), hooks.SKIP_ERROR)
             self.assertEqual(self.d(ev("hi again")), hooks.SKIP_ERROR)
         self.assertEqual([t for _c, t in self.gw.sent()], [messages.GUARD_DOWN])
@@ -371,12 +371,12 @@ class TestFailClosed(Base):
         self.assertTrue(g.healthy)
 
     def test_pre_llm_exception_blocks(self):
-        with mock.patch.object(scan, "scan_text", side_effect=RuntimeError("boom")):
+        with mock.patch.object(booth, "scan_text", side_effect=RuntimeError("boom")):
             r = self.g.on_pre_llm_call(user_message="hello", platform="chatapp")
         self.assertEqual(r, {"action": "block", "message": messages.LLM_GUARD_DOWN})
 
     def test_tool_exception_withholds(self):
-        with mock.patch.object(scan, "scan_text", side_effect=RuntimeError("boom")):
+        with mock.patch.object(booth, "scan_text", side_effect=RuntimeError("boom")):
             r = self.g.on_transform_tool_result(tool_name="web", result="page")
         self.assertEqual(r, messages.TOOL_ERROR.format(tool="web"))
         for bad in (None, b"bytes", {"a": 1}, 5):
@@ -385,13 +385,13 @@ class TestFailClosed(Base):
                                  messages.TOOL_ERROR.format(tool="web"))
 
     def test_output_exception_withholds(self):
-        with mock.patch.object(output, "filter_reply", side_effect=RuntimeError("boom")):
+        with mock.patch.object(booth, "filter_reply", side_effect=RuntimeError("boom")):
             self.assertEqual(self.g.on_transform_llm_output(response_text="hi"), messages.REPLY_WITHHELD)
         self.assertEqual(self.g.on_transform_llm_output(response_text=None), messages.REPLY_WITHHELD)
 
     def test_cancellation_propagates(self):
         async def main():
-            with mock.patch.object(scan, "scan_many", side_effect=asyncio.CancelledError()):
+            with mock.patch.object(booth, "scan_many", side_effect=asyncio.CancelledError()):
                 await self.g.on_pre_gateway_dispatch(event=ev("x"), gateway=self.gw)
         with self.assertRaises(asyncio.CancelledError):
             fakes.run(main())
@@ -417,7 +417,7 @@ class TestReportMode(Base):
         kinds = [r["kind"] for r in g.events.recent]
         self.assertIn("inbound", kinds)
         self.assertIn("llm-block", kinds)
-        with mock.patch.object(scan, "scan_many", side_effect=RuntimeError("boom")):
+        with mock.patch.object(booth, "scan_many", side_effect=RuntimeError("boom")):
             self.assertIsNone(self.d(ev("x"), guard=g))
 
 

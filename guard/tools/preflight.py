@@ -282,6 +282,9 @@ def main(argv=None, cfg=None, env=None) -> int:
         if not hb_dir and guard is not None:
             hb_dir = getattr(guard.cfg, "heartbeat_dir", "") or os.path.join(getattr(guard, "data_dir", ""), "status")
         problems += check_heartbeat(hb_dir, a.max_age, pid=a.pid)
+    reader = getattr(guard, "reader_problem", None)
+    if callable(reader):                         # one harmless text through the reading process
+        problems += [p for p in [reader()] if p]
     for p in problems:
         print(f"FAIL: {p}")
     # Knock needs approvals.mode manual to show approval cards (0.23.1 default: smart). A guard

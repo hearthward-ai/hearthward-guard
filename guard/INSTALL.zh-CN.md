@@ -4,7 +4,7 @@
 
 # Hearthward 防护层：安装指南
 
-步骤核对日期：2026-11-19。防护层版本 0.9.4（步骤和设置与 0.9.3 相同）。Hermes Agent 版本 0.23.3（0.23.1 也测试过）。
+按这些步骤安装的是防护层 0.9.5。上次从头到尾完整走过这些步骤是在 2026-11-19，用的是 0.9.3；还没有人用 0.9.5 完整走过一遍。本指南使用 Hermes Agent 0.23.3（0.23.1 也测试过）。
 
 这份指南带你从一台什么都没装的电脑，一直做到防护层运行起来并通过检查。你不需要会编程。请按顺序一步一步做。
 
@@ -43,6 +43,13 @@
 
 - **它是给测试者用的预发布软件。** 只在一套环境里测试过，而且聊天应用那一端大多用的是模拟替身。难免有不完善之处。
 - **它能降低风险，但不能消除风险。** 有些攻击会绕过它。“没有明显迹象”绝不等于“安全”。重要的事请自己核实。
+- **它找不出所有隐藏的命令。** 藏在编码文本里的命令，可能不经任何提示就通过（在我们的测试中，109 种包装方式里有 82 种通过）。请让 `knock.taint` 保持默认值 `deny`：防护层一旦察觉助手读过他人发来的文本或网页内容，在这次对话余下的过程中，发送消息、修改文件或运行代码的工具都会被拒绝。
+- **`knock.taint` 这道保障也有缺口：**
+  - 它不能察觉所有外部内容。已保存的记忆、Hermes 自动加载的项目文件、下载来的技能的说明、你在终端对话中添加的文件，以及 Spotify 或 Home Assistant 的部分返回内容，都不会触发它。你自己粘贴的文本通常也不会。助手仍在处理时收到、并直接进入当前回答的消息同样不会触发它：引用、文件、共享聊天中其他人的消息，或你放行的暂扣消息。请等助手完成回答后，再放行暂扣的消息。
+  - 有时它只会询问。如果此前只有来自你自己电脑的输出，这些工具会先询问你，而不是直接被拒绝。经由你电脑上的程序或文件夹到达助手的邮件、网页或文件，往往也算作这一类。请仔细阅读这些审批请求。
+  - 它随对话结束而失效。新的对话开始时没有这项限制，即使旧对话留下的文件或记忆仍然存在。
+  - 它不能防止助手在回答中误导你。大部分读取操作和网页搜索仍可进行，而网址或搜索词本身也可能把对话中的内容带到外部。
+  - 两个小例外：少数只读取内容的终端命令仍可运行；如果此前的外部内容只来自 Spotify、Home Assistant 或 kanban 自身的输出，同一服务中的操作会先询问你。
 - 使用前请先阅读[免责声明](../README.md#disclaimer)。
 
 <a id="2-what-you-need"></a>
@@ -64,7 +71,7 @@
 
 Hermes Agent 0.23.3 可以连接下面这些聊天应用。要设置其中某一个，请照 Hermes 为它写的页面操作（链接指向 Hermes 当前的文档，我们在 2026-11-19 逐个核对过）。这份指南不重复那些步骤。
 
-**和防护层一起测试过的：只有 Discord，而且只是通过替身**（真实的 Hermes 代码，加上模拟的 Discord 连接）。其他应用都还没测试；下一个防护层版本计划把它们全部测一遍。
+**和防护层一起测试过的：只有 Discord，而且只是通过替身**（真实的 Hermes 代码，加上模拟的 Discord 连接）。其他应用都还没测试。
 
 | 聊天应用 | Hermes 的设置页面 | 防护层使用的平台名 |
 |---|---|---|
@@ -290,13 +297,13 @@ hermes gateway stop
 <a id="39-download-the-guard-version-094"></a>
 <a id="39-download-the-guard-version-093"></a>
 
-### 3.9 下载防护层，0.9.4 版
+### 3.9 下载防护层，0.9.5 版
 
 ```bash
-git clone --branch v0.9.4 https://github.com/hearthward-ai/hearthward-guard.git ~/hearthward-guard
+git clone --branch v0.9.5 https://github.com/hearthward-ai/hearthward-guard.git ~/hearthward-guard
 ```
 
-应该看到：`Cloning into` 后面跟着文件夹名，然后是一段说你处于 `'detached HEAD' state`（分离头指针状态）的提示。这个提示是正常的：它说明你拿到的正好是 0.9.4 版。
+应该看到：`Cloning into` 后面跟着文件夹名，然后是一段说你处于 `'detached HEAD' state`（分离头指针状态）的提示。这个提示是正常的：它说明你拿到的正好是 0.9.5 版。
 如果没有：如果提示文件夹 `already exists`（已经存在），说明防护层已经下载过了，直接做下面的检查。其他错误请检查网络连接后再运行一次。
 
 检查版本：
@@ -305,7 +312,7 @@ git clone --branch v0.9.4 https://github.com/hearthward-ai/hearthward-guard.git 
 grep '^version' ~/hearthward-guard/guard/hearthward_guard/plugin.yaml
 ```
 
-应该看到：`version: "0.9.4"`。
+应该看到：`version: "0.9.5"`。
 如果没有：用 `rm -rf ~/hearthward-guard` 删掉这个文件夹，然后重做这一步。
 
 <a id="310-install-the-guard-into-hermes"></a>
@@ -511,8 +518,8 @@ bash ~/hearthward-preflight.sh --heartbeat
 ```
 
 应该看到：回复以这段开头：
-`hearthward-guard 0.9.4 (enforce): healthy; knock 1.4.1: on (taint deny, local ask); model check OFF (rules only); ...`
-（意思是：防护层 0.9.4，执行模式，状态正常；Knock 已开启；模型检查关闭，只用规则），后面还有 `pending holds: 0`（等待处理的暂扣：0）。
+`hearthward-guard 0.9.5 (enforce): healthy; knock 1.4.1: on (taint deny, local ask); model check OFF (rules only); ...`
+（意思是：防护层 0.9.5，执行模式，状态正常；Knock 已开启；模型检查关闭，只用规则），后面还有 `pending holds: 0`（等待处理的暂扣：0）。
 如果没有：回复 `Only the owner can do that.`（只有所有者能这样做）表示你的账号不是所有者，请重做第 4.1 步。
 
 <a id="54-send-a-harmless-test-message-that-should-be-held"></a>
@@ -748,7 +755,7 @@ hermes config set plugins.entries.hearthward-guard.settings.ocr.locale both
    git -C ~/hearthward-guard describe --tags
    ```
 
-   应该看到：你的版本，例如 `v0.9.3`。
+   应该看到：你的版本，例如 `v0.9.4`。
 
    获取防护层的版本列表：
 
@@ -756,12 +763,12 @@ hermes config set plugins.entries.hearthward-guard.settings.ocr.locale both
    git -C ~/hearthward-guard fetch --tags && git -C ~/hearthward-guard tag --list 'v*'
    ```
 
-   应该看到：类似 `v0.9.3` 的列表。如果最新的就是你现在的版本，到这里就可以停了。
+   应该看到：类似 `v0.9.3`、`v0.9.4`、`v0.9.5` 的列表。如果最新的就是你现在的版本，到这里就可以停了。
 
-2. 切换到最新版本。把 `v0.9.4` 换成列表里最新的那个名字：
+2. 切换到最新版本。把 `v0.9.5` 换成列表里最新的那个名字：
 
    ```bash
-   git -C ~/hearthward-guard checkout v0.9.4
+   git -C ~/hearthward-guard checkout v0.9.5
    ```
 
    应该看到：`HEAD is now at`（现在位于）和一串短代码。
@@ -828,7 +835,7 @@ hermes config set plugins.entries.hearthward-guard.settings.ocr.locale both
 | `hermes: command not found` | 终端还没加载新命令。 | 关闭终端，重新打开一个（第 3.1 步），再试一次。 |
 | `sha256sum` 显示的数字不一样 | 文件不是我们测试过的那个。 | 不要使用它。删掉后重新下载。 |
 | `hermes --version` 显示 `Update available` | 有更新的 Hermes。 | 不用理会。不要更新（第 3.6 步）。 |
-| `git clone` 显示 `Remote branch v0.9.4 not found` | 这个防护层版本还没有发布。 | 到仓库的发布页（Releases）查看版本名，并在第 3.9 步里使用那个名字。 |
+| `git clone` 显示 `Remote branch v0.9.5 not found` | 这个防护层版本还没有发布。 | 到仓库的发布页（Releases）查看版本名，并在第 3.9 步里使用那个名字。 |
 
 **预检里的 `FAIL` 和 `ERROR` 行**
 
@@ -845,6 +852,7 @@ hermes config set plugins.entries.hearthward-guard.settings.ocr.locale both
 | `FAIL: guard: config: holds: unknown key(s) timeout`（或其他 `FAIL: guard: config: ...` 行） | 某个防护层设置拼错了，或者值的类型不对；那一行会写出是哪个。先用 `hermes config unset plugins.entries.hearthward-guard.settings.holds.timeout`（换成你那一行里的名字）删掉它，再按 [SETTINGS.zh-CN.md](SETTINGS.zh-CN.md) 里的写法设置正确的名字。 |
 | `FAIL: environment variable ... overrides the gateway media setting` 或 `... HERMES_MEDIA_ALLOW_DIRS is set` | 把那个变量从你的 shell 启动文件（例如 `~/.bashrc`）和 `~/.hermes/.env` 里删掉，然后打开一个新终端。 |
 | `FAIL: plugin does not import ...` 或 `FAIL: plugin did not register all of its hooks` | 防护层缺失或损坏。重做[第 3.10 步](#310-install-the-guard-into-hermes)，并在命令里加上 `--force`。 |
+| `FAIL: the reading process does not work (...), so every message, tool result and reply is held` | 防护层用一个额外的小 Python 进程来读取文本，而这个进程没有正常工作。关闭不需要的程序，重启 Hermes（[第 4.7 步](#47-restart-hermes)），再运行一次检查。如果这一行还在，重做[第 3.10 步](#310-install-the-guard-into-hermes)，并在命令里加上 `--force`。 |
 | `FAIL: no fresh heartbeat (guard not running, or stalled)`（用 `--heartbeat` 时） | Hermes 没在运行，或运行时没带防护层。做第 4.3 步和第 4.7 步。 |
 | `ls: cannot access '.../facts.json'`，后面跟着 Python 报错 | 快捷脚本找不到 Hermes：这个 Ubuntu 用户没有安装 Hermes。请用运行第 3.5 步的那个用户来运行快捷脚本。 |
 | `ERROR: cannot read the Hermes config ...` | 快捷脚本找错了 Python。请原样重做[第 3.11 步](#311-create-the-preflight-shortcut)。 |
@@ -880,7 +888,7 @@ hermes config set plugins.entries.hearthward-guard.settings.ocr.locale both
 
 ## 12. 核对过的来源
 
-依赖第三方软件的那些步骤，都在 2026-11-18 对照下面这些官方页面核对过（Hermes Agent 部分于 2026-11-19 针对 0.23.3 重新核对）；之后，我们又在一个全新的 Ubuntu 24.04 用户上，从头到尾照着整份英文指南做了一遍（聊天应用用的是模拟替身；llama.cpp 的下载、`llama-server --version`、`/health`，以及防护层与 `llama-server` 的连接，是用一个很小的测试模型实际跑过的）：
+依赖第三方软件的那些步骤，都在 2026-11-18 对照下面这些官方页面核对过（Hermes Agent 部分于 2026-11-19 针对 0.23.3 重新核对）；之后，我们又在一个全新的 Ubuntu 24.04 用户上，从头到尾照着整份英文指南做了一遍（用的是防护层 0.9.3；聊天应用用的是模拟替身；llama.cpp 的下载、`llama-server --version`、`/health`，以及防护层与 `llama-server` 的连接，是用一个很小的测试模型实际跑过的）：
 
 - Hermes Agent：[README](https://github.com/NousResearch/hermes-agent)、[安装](https://hermes-agent.nousresearch.com/docs/getting-started/installation)、[更新与卸载](https://hermes-agent.nousresearch.com/docs/getting-started/updating)、[WSL 快速入门](https://hermes-agent.nousresearch.com/docs/user-guide/windows-wsl-quickstart)、[Discord 设置](https://hermes-agent.nousresearch.com/docs/user-guide/messaging/discord)、0.23.3 版安装程序（[v0.23.3 标签下的 `scripts/install.sh`](https://raw.githubusercontent.com/NousResearch/hermes-agent/v0.23.3/scripts/install.sh)），以及 0.23.3 源码里的插件指南（`website/docs/user-guide/features/plugins.md`）和英文消息文本（`locales/en.yaml`）。标签 `v0.23.3` 指向提交 `caafe5389ae585ef77387a962aee05b1bcf17029`（也测试过的标签 `v0.23.1` 指向 `3b421578588243f920886e6fe79a6faa87ea026e`）。
 - WSL：[Install WSL](https://learn.microsoft.com/en-us/windows/wsl/install)（Microsoft Learn），以及列出了 `Ubuntu-24.04` 的 `wsl --list --online`。

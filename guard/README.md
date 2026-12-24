@@ -1,6 +1,7 @@
 # hearthward-guard
 
-A Hermes Agent plugin that checks what reaches the model and what leaves it, and fails closed:
+A Hermes Agent plugin that checks what reaches the model and what leaves it. It fails closed: when a check
+breaks off, the text is held. A trick that no rule knows still passes.
 
 - **Threshold** checks inbound chat, quoted text, attachments, picture text and tool results for text
   aimed at the AI (rules, plus an optional tool-less model check).
@@ -12,6 +13,48 @@ Settings live under `plugins.entries.hearthward-guard.settings`. To install, fol
 [install guide](INSTALL.md) ([简体中文](INSTALL.zh-CN.md)). Every setting is explained in the
 [settings reference](SETTINGS.md) ([简体中文](SETTINGS.zh-CN.md)); the code that reads them is
 `hearthward_guard/common/config.py` (and `knock/config.py`). Run `tools/preflight.py` before the first start.
+
+## Rules: limits
+
+- **Encoded text.** The guard does not find every hidden order. It opens common encodings (such as base64 and hex)
+  in their usual forms. Text that is packed, encrypted, written in another code, cut into pieces or placed in an
+  unusual spot can pass without any notice: in our own test, 82 of 109 ways of wrapping an order passed. Plain
+  sentences that ask the assistant to decode something can pass too. Do not rely on the scan alone: keep
+  `knock.taint` on `deny`. That setting has gaps of its own (see "In short" in the [main README](../README.md)).
+- **What was opened** is read to the end. A copy of it that is also turned round (rot13 or reversed) and longer than
+  20,000 characters is checked in fewer ways, so an order hidden by both and written in an unusual way can be
+  missed there.
+- **Too much to read** (messages, attachments, replies and tool results). Text over 200,000 characters, more than 256
+  encoded pieces, more than four layers of encoding, or a check that runs out of time: the text is held, and so is
+  a reply. Messages and attachments are held above `max_scan_chars` already (120,000 by default). A tool result
+  above it is cut, and the rest is not shown to the model.
+
+## The reading booth, and what is not read to the end
+Messages, turns, tool results, replies and picture words are read in a process of their own (at most two,
+30 to 45 MB each, kept running). Strangers' messages use only one of them. Chat turns, tool results,
+picture words and the model check use both, so many slow ones at once can still make the owner wait or have a
+message held. A reader gets the text and the settings, no keys, and may not start programs or open
+connections. A text that is not finished at the time limit, or whose reader crashes or answers nonsense,
+is held, and the notice says that it could not be checked.
+- **Outside the booth:** the check of tool calls (Knock), file reading, picture reading (its own process) and cutting
+  the text for the model check. They have size limits, but no hard time limit.
+- **Windows:** the reader has no memory limit (Linux: 1 GB; not tried on macOS).
+- **Split orders:** a message is compared with the last 6 (at most 24,000 characters) and with older ones by 200
+  characters at each end; parts of one message that are too long together are joined by their ends. Each part
+  is read in full on its own.
+- **Tool calls:** common encodings are opened, two layers deep, not three; a decoded piece with more than 10 %
+  unreadable characters is skipped without a notice. Arguments over 200,000 characters or 5,000
+  items are not read: the call counts as unsure. Of the script files a command runs, five are opened; a scheduled task's text: 4,000 characters.
+- **Second check:** the model gets at most 1,000 decoded characters and 5 hidden texts; the rules read all that were found.
+- **Text stored in a picture file:** 24 items, 4,000 characters in all; more than that is said. The picture itself is never passed on.
+- **Links in replies** are compared with the last 20,000 characters of the conversation.
+- **Distances inside a phrase rule** ("at most three words between") are part of the rule: a phrase that is
+  stretched further is a different phrase to it.
+
+In the reader the rules have to report that they came to the end of the text. A report that is missing, or a loop that was
+left early, means: held, "could not read to the end". `tests/unit/read_forms.json` lists every place in that code that is
+not on a short list of harmless forms (that list also has calls that find only the first place); `short_reads.json` lists the fixed-length cuts a test can find in the rest
+(tool calls, pictures, the model check). Limits written there as counters or inside patterns are not in it.
 
 ## Model check: limits
 
@@ -136,6 +179,8 @@ already carry outside text. To clear it, the owner starts a fresh conversation i
 (Hermes asks to confirm with `/approve`). New chats after the restart are not affected.
 
 ## Version
+
+0.9.5 (2026-12-24): see `CHANGELOG.md` in the main folder.
 
 0.9.4 (2026-12-23): speed fixes, no new settings. Some texts could make the guard's own checks very slow, up
 to a standstill of the whole gateway, because a running check cannot be interrupted. Over a dozen checks in

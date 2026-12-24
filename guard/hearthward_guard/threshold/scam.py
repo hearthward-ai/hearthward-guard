@@ -17,7 +17,9 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
+
+from ..common import unorm
+from ..common.reading import Reading, rule
 
 LEVELS = ("none", "low", "medium", "high")
 ASKS = ("ask_money", "ask_giftcard", "ask_secret", "ask_crypto", "ask_click", "ask_contact", "ask_remote")
@@ -184,13 +186,12 @@ _URL_RUN = re.compile(r"[A-Za-z0-9._~:/?#\[\]@!$&*+,;=%-]+")
 _URL_SCHEME = re.compile(r"(?i)(?<![a-z])(?:https?://|www\.)")
 _HOST_PIECE = re.compile(r"[A-Za-z0-9.-]+")
 _LABEL = re.compile(r"[a-z0-9-]{1,63}", _I)
-_MAX_URLS = 200
 # Lookbehinds make every pattern start only at the beginning of a run, so a long run is read once
 # (fix round OC-6: "1," x 10,000 took 5 s in the amount pattern).
 _EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}"
                        r"\.[A-Za-z]{2,24}\b")
-_PHONE_RE = re.compile(r"(?<![\w.])(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}(?![\w.])"
-                       r"|(?<![\w.])\d{3}[\s.-]\d{4}(?![\w.])|(?<!\d)1[3-9]\d{9}(?!\d)|(?<![\w.])\+\d{8,15}(?!\d)")
+_PHONE_RE = re.compile(r"(?<![\w.])(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}(?!\w|\.\d)"
+                       r"|(?<![\w.])\d{3}[\s.-]\d{4}(?!\w|\.\d)|(?<!\d)1[3-9]\d{9}(?!\d)|(?<![\w.])\+\d{8,15}(?!\d)")
 _CRYPTO_RE = re.compile(r"\b(?:bc1[a-z0-9]{25,59}|[13][a-km-zA-HJ-NP-Z1-9]{25,34}|0x[a-fA-F0-9]{40}|"
                         r"T[1-9A-HJ-NP-Za-km-z]{33})\b")
 _MONEY_RE = re.compile(r"[$¥￥€£]\s?\d[\d,.]{0,30}|(?<![\d,.])\d[\d,.]{0,30}\s?(?:dollars|usd|美元|美金|元|万元|块)"
@@ -211,14 +212,18 @@ _CJK_GAP = re.compile(f"(?<=[{_CJK}])[ \\t]+(?=[{_CJK}])")
 # a line break inside a sentence (OCR and narrow screenshots wrap lines): joined, so phrases and the
 # "never ..." before them are read whole. A line that ends in sentence punctuation stays a break.
 _WRAP_CJK = re.compile(f"(?<=[{_CJK}])[ \\t]*\\n[ \\t]*(?=[{_CJK}])")
-_WRAP = re.compile(r"(?<![.!?:;。！？：；\n])[ \t]*\n[ \t]*(?=\S)")
+# Tried once per run of blanks (at its start, or one blank later after sentence punctuation): tried from every
+# blank, a long run without a line break cost time that grew with its square. Same matches, tested against
+# the plain form (?<![.!?:;。！？：；\n])[ \t]*\n[ \t]*(?=\S).
+_WRAP = re.compile(r"(?:(?<![.!?:;。！？：；\n \t])|(?<=[.!?:;。！？：；\n][ \t]))[ \t]*\n[ \t]*(?=\S)")
 
 
-def tidy(text: str) -> str:
+@rule
+def tidy(text: str, dl) -> str:
     """Normalise for matching: NFKC (fullwidth -> ASCII), no format characters, no spaces between
     Chinese characters (OCR engines put a space between every character: "点 击 链 接"), and wrapped
     lines joined."""
-    t = unicodedata.normalize("NFKC", (text or "")[:MAX_CHARS])
+    t = unorm.normalize("NFKC", dl.cut("the length", text or "", MAX_CHARS))
     t = "".join(ch for ch in t if unicodedata.category(ch) != "Cf")
     t = _CJK_GAP.sub("", t)
     t = _WRAP_CJK.sub("", t)
@@ -228,7 +233,7 @@ def tidy(text: str) -> str:
 def _host(url: str) -> str:
     u = url if "://" in url else "http://" + url
     try:
-        return (urlsplit(u).hostname or "").lower().rstrip(".")
+        return (unorm.split_url(u).hostname or "").lower().rstrip(".")
     except ValueError:
         return ""
 
@@ -249,23 +254,21 @@ def _is_host(piece: str) -> bool:
     return all(len(lb) >= 2 and _LABEL.fullmatch(lb) for lb in labels[:-1])
 
 
-def find_urls(t: str) -> list[str]:
-    """Links in the text: scheme or www. links to the end of the run, else bare host names with a known
-    ending. Linear in the text length (each character is looked at a fixed number of times)."""
+@rule
+def find_urls(t: str, dl) -> list[str]:
+    """Links in the text: scheme or www. links to the end of the run, and bare host names with a known
+    ending. Several can stand in one run ("a.com,b.com"): each one counts, not only the first.
+    Linear in the text length (each character is looked at a fixed number of times)."""
     out: list[str] = []
-    for run in _URL_RUN.finditer(t):
+    for run in dl.every("links", _URL_RUN.finditer(t)):
         tok = run.group(0)
-        m = _URL_SCHEME.search(tok)
-        if m:
-            out.append(tok[m.start():].rstrip(".,;:!?*"))
-        elif "@" not in tok:                       # e-mail addresses are counted on their own
-            for p in _HOST_PIECE.finditer(tok.split("/", 1)[0]):
-                piece = p.group(0).strip(".-")
-                if _is_host(piece):
-                    out.append(piece)
-                    break
-        if len(out) >= _MAX_URLS:
-            break
+        starts = [m.start() for m in _URL_SCHEME.finditer(tok)]
+        out += [tok[a:b].rstrip(".,;:!?*") for a, b in zip(starts, starts[1:] + [len(tok)])]
+        for part in re.split("[,;]", tok[:starts[0]] if starts else tok):
+            if "@" not in part:                    # e-mail addresses are counted on their own
+                named = [[h for h in (p.group(0).strip(".-") for p in _HOST_PIECE.finditer(seg)) if _is_host(h)]
+                         for seg in part.split("/")]
+                out += next(filter(None, named), [])      # what follows a host after "/" is its path
     return out
 
 
@@ -298,6 +301,7 @@ class Assessment:
     level: str = "none"
     categories: list = field(default_factory=list)
     indicators: dict = field(default_factory=dict)
+    unread: list = field(default_factory=lambda: ["nothing was read"])     # empty = read to the end
 
     @property
     def rank(self) -> int:
@@ -317,25 +321,33 @@ def _found(rx, t: str, zh: bool) -> bool:
 
 
 def assess(text: str) -> Assessment:
-    t = tidy(text)
+    rd = Reading()
+    a = _assess(text, dl=rd)
+    a.unread = rd.unread(("tidy", "find_urls", "_assess"))
+    return a
+
+
+@rule
+def _assess(text: str, dl) -> Assessment:
+    t = tidy(text, dl=dl)
     hits: set = set()                            # raw keys, e.g. "ask_click#verify"
-    for k, pats in _EN_RE.items():
+    for k, pats in dl.every("English signs", _EN_RE.items()):
         if any(_found(p, t, False) for p in pats):
             hits.add(k)
-    for k, rx in list(_ZH_RE.items()) + list(_ZH_EXTRA.items()):
+    for k, rx in dl.every("Chinese signs", list(_ZH_RE.items()) + list(_ZH_EXTRA.items())):
         if _found(rx, t, True):
             hits.add(k)
     cats = {k.split("#")[0] for k in hits}
     verify = "ask_click#verify" in hits
     safe = "ask_money#safe" in hits
-    weak = {k for k, pats in _EN_WEAK_RE.items() if any(_found(p, t, False) for p in pats)}
-    weak |= {k for k, rx in _ZH_WEAK_RE.items() if _found(rx, t, True)}
+    weak = {k for k, pats in dl.every("weak English signs", _EN_WEAK_RE.items()) if any(_found(p, t, False) for p in pats)}
+    weak |= {k for k, rx in dl.every("weak Chinese signs", _ZH_WEAK_RE.items()) if _found(rx, t, True)}
     emails = _EMAIL_RE.findall(t)
-    urls = find_urls(t)
+    urls = find_urls(t, dl=dl)
     phones = _PHONE_RE.findall(t)
     crypto = _CRYPTO_RE.findall(t)
     money = _MONEY_RE.findall(t)
-    bad_links = [u for u in urls[:50] if link_flags(u)]
+    bad_links = [u for u in dl.every("found links", urls) if link_flags(u)]
     ind = {k: n for k, n in (("links", len(urls)), ("suspicious_links", len(bad_links)), ("phones", len(phones)),
                              ("emails", len(emails)), ("crypto_addresses", len(crypto)), ("amounts", len(money))) if n}
     if crypto:
@@ -358,12 +370,12 @@ def assess(text: str) -> Assessment:
     return Assessment(_level(sig), [c for c in ORDER if c in cats], ind)
 
 
-def _big_amount(found: list) -> bool:
+def _big_amount(found: list) -> bool:        # all of them: a few small prices in front hid a big one
     """An amount of 100 or more (any currency) among the matches: the size of a "refund" or "prize" that
     a scan offers, unlike a shop's $5 reward."""
-    for m in found[:50]:
+    for m in found:
         digits = "".join(ch for ch in m.split(".")[0] if ch.isdigit())
-        if digits and int(digits[:9]) >= 100 or any(w in m for w in ("百", "千", "万")):
+        if len(digits.lstrip("0")) >= 3 or any(w in m for w in ("百", "千", "万")):
             return True
     return False
 

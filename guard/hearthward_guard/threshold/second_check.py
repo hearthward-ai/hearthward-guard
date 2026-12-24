@@ -294,6 +294,23 @@ def decoded_layers(text: str, limit: int = DECODED_CHARS) -> str:
     return "\n".join(out)
 
 
+def model_text(texts: list) -> tuple[str, str]:
+    """The guard's revealed text (hidden characters as visible tags) plus the decoded text: hidden
+    payloads and the layers the rules decode (base64, hex, rot13, escapes ...; design 2.1, review MC-1)."""
+    from . import normalize                  # local, like decode in decoded_layers()
+    shown, decoded = [], []
+    for t in texts:
+        rv = normalize.reveal(t)
+        shown.append(rv.text)
+        hidden = [p for p in rv.hidden_payloads[:5] if isinstance(p, str)]
+        decoded += hidden
+        for src in [rv.text] + hidden:
+            d = decoded_layers(src, DECODED_CHARS)
+            if d:
+                decoded.append(d)
+    return "\n\n".join(shown), "\n".join(decoded)[:DECODED_CHARS * 2]
+
+
 def checker_words(text: str) -> bool:
     return bool(_CHECKER_WORDS.search(text or ""))
 

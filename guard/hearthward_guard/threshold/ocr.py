@@ -27,6 +27,9 @@ import time
 import unicodedata
 import zlib
 
+from ..common import unorm
+from ..common.reading import Reading, rule
+
 IMAGE_MIMES = {"image/png", "image/jpeg", "image/jpg", "image/pjpeg", "image/gif", "image/webp", "image/bmp",
                "image/x-ms-bmp", "image/tiff", "image/heic", "image/heif", "image/avif"}
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".jpe", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif")
@@ -117,31 +120,38 @@ _XMP_PI_RX = re.compile(r"<\?[^<>]{0,2000}\?>")       # processing instructions 
 _XMP_ATTR_RX = re.compile(r"\b[\w:.-]{1,60}=\"([^\"]{1,2000})\"")
 
 
+MORE_METADATA = "[there is more text stored in the picture file than was read]"
+
+
 class _Budget:
     """Running limits for one file's metadata (fix round OC-1): stop reading as soon as enough text was
     found, and never inflate or clean more than a fixed number of bytes, however the file is built."""
 
     def __init__(self):
-        self.chars = _MAX_META_CHARS            # text kept
+        self.chars = _MAX_META_CHARS - len(MORE_METADATA)      # text kept; the note fits in as well
         self.work = _MAX_META_WORK              # bytes inflated or cleaned (all items together)
+        self.short = False                      # something was left out: the reader of the notes is told
         self.items = 0                          # text items (chunks, segments, EXIF values) looked at
 
     @property
     def done(self) -> bool:
         return self.chars <= 0 or self.work <= 0 or self.items >= _MAX_META_ITEMS
 
-    def take(self, raw_len: int) -> int:
+    def take(self, raw_len: int, packed: bool = False) -> int:
         """-> how many raw bytes of the next item may be processed (0 = stop)."""
         if self.done:
+            self.short = True
             return 0
         self.items += 1
         n = min(raw_len, _MAX_ITEM_BYTES, self.work, 4 * self.chars + 64)
         self.work -= n
+        self.short |= n < raw_len and not packed
         return n
 
     def keep(self, text: str) -> str:
         t = text[:max(0, self.chars)]
         self.chars -= len(t)
+        self.short |= len(t) < len(text)
         return t
 
 
@@ -180,7 +190,10 @@ def _exif_texts(tiff: bytes, budget: "_Budget | None" = None) -> list[str]:
         texts_here = 0
         for k in range(count):
             p = off + 2 + 12 * k
-            if p + 12 > len(tiff) or budget.done or texts_here >= _MAX_EXIF_TEXT_PER_IFD:
+            if budget.done or texts_here >= _MAX_EXIF_TEXT_PER_IFD:
+                budget.short = True
+                break
+            if p + 12 > len(tiff):
                 break
             tag, typ, n = struct.unpack(e + "HHI", tiff[p:p + 8])
             if tag in (0x8769, 0xA005) and typ in (4, 13):          # Exif / interop sub-IFD
@@ -269,14 +282,19 @@ def metadata_texts(data: bytes, fmt: str) -> list[str]:
                     add(_clean_meta(v[:b.take(len(v))].decode("latin-1")))
                 elif kind == b"zTXt":
                     _k, _, v = body.partition(b"\x00")
-                    add(_clean_meta(_inflate(v[1:], b.take(_MAX_ITEM_BYTES)).decode("latin-1")))
+                    n = b.take(_MAX_ITEM_BYTES, packed=True)
+                    raw = _inflate(v[1:], n)
+                    b.short |= len(raw) >= n           # how long it is unpacked shows only here
+                    add(_clean_meta(raw.decode("latin-1")))
                 elif kind == b"iTXt":
                     k, _, rest = body.partition(b"\x00")
                     comp, rest = rest[:1], rest[2:]
                     _lang, _, rest = rest.partition(b"\x00")
                     _tk, _, txt = rest.partition(b"\x00")
-                    n = b.take(_MAX_ITEM_BYTES if comp == b"\x01" else len(txt))
-                    raw = _inflate(txt, n) if comp == b"\x01" else txt[:n]
+                    packed = comp == b"\x01"
+                    n = b.take(_MAX_ITEM_BYTES if packed else len(txt), packed)
+                    raw = _inflate(txt, n) if packed else txt[:n]
+                    b.short |= packed and len(raw) >= n
                     add(_xmp_text(raw) if k == b"XML:com.adobe.xmp" else
                         _clean_meta(raw.decode("utf-8", errors="replace")))
                 elif kind == b"eXIf":
@@ -316,6 +334,8 @@ def metadata_texts(data: bytes, fmt: str) -> list[str]:
         raise OcrError("the picture's hidden text could not be read") from None
     except Exception:
         raise OcrError("the picture's hidden text could not be read") from None
+    if b.short or b.done:
+        out.append(MORE_METADATA)
     return [t for t in out if t]
 
 
@@ -325,13 +345,26 @@ _CJK_GAP = re.compile(f"(?<=[{_CJK}]) +(?=[{_CJK}])")
 
 
 def tidy(text: str, limit: int) -> str:
+    """_tidy for callers that see the length themselves; the guard uses tidy_read."""
+    return tidy_read(text, limit)[0]
+
+
+def tidy_read(text: str, limit: int) -> tuple[str, bool]:
+    """(checkable text, was all of it taken over?)"""
+    rd = Reading()
+    out = _tidy(text, limit, dl=rd)
+    return out, not rd.unread(("_tidy",))
+
+
+@rule
+def _tidy(text: str, limit: int, dl) -> str:
     """Engine output -> checkable text: NFC, no control characters, no spaces the engine put between
     Chinese characters, no empty lines; capped."""
-    t = unicodedata.normalize("NFC", text)
+    t = unorm.normalize("NFC", text)
     t = "".join(ch if (ch.isprintable() or ch == "\n") else " " for ch in t)
     t = _CJK_GAP.sub("", t)
-    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in t.splitlines()]
-    return "\n".join(ln for ln in lines if ln)[:limit]
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in dl.every("lines", t.splitlines())]
+    return dl.cut("the length", "\n".join(ln for ln in lines if ln), limit)
 
 
 # ------------------------------------------------------------------ the engine
@@ -480,7 +513,9 @@ class Engine:
             self._slots.release()
         if rc != 0:
             raise OcrError("the picture reader failed on this picture")
-        return out[:4 * self.cfg.max_text_chars].decode("utf-8", errors="replace")
+        if len(out) > 4 * self.cfg.max_text_chars:       # bytes: the end would be lost without a word
+            raise OcrError("there is more text in the picture than can be checked")
+        return out.decode("utf-8", errors="replace")
 
 
 _MAX_GIF_FRAMES = 1000

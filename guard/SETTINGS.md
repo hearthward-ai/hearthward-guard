@@ -2,7 +2,7 @@
 
 # Hearthward guard: settings reference
 
-Guard version 0.9.4. Settings checked against the code on 2026-11-18.
+Guard version 0.9.5. Settings checked against the code on 2026-11-18.
 
 This page lists every setting the guard reads: its own settings, the Hermes Agent settings it needs, and
 the environment variables it looks at. For each one you get the default, what it does, when to change it,
@@ -148,14 +148,14 @@ The rules give each message one of three levels: **pass** (no sign), **weak** (o
 | `scan_local_turns` | `false` | Also check what you type in Hermes on your own computer (the `hermes` command, its terminal UI and desktop app). | Turn on if other people can type at your computer. | `false` |
 | `window_messages` | `6` (1 to 50) | How many recent messages in one chat are checked together, to catch instructions split over several messages. | Rarely. | `6` |
 | `window_minutes` | `1440` (1 to 10080) | How long (in minutes) messages stay in that window. | Rarely. | `1440` (one day) |
-| `max_scan_chars` | `120000` (1000 to 2000000) | Longest text checked. A longer message or attachment is held; a longer tool result is cut, and the rest is not shown to the model. | Raise only if long documents are held or cut. | `120000` |
+| `max_scan_chars` | `120000` (1000 to 2000000) | Longest text checked. A longer message or attachment is held; a longer tool result is cut, and the rest is not shown to the model. Texts over 200,000 characters are always held, whatever this says, because some steps do not read that far. | Raise only if long documents are held or cut. | `120000` |
 | `max_attachment_bytes` | `2000000` (1000 to 50000000) | Largest text attachment read, in bytes (2000000 is about 2 MB). | Raise only if your attachments are larger. | `2000000` |
 | `max_attachments` | `8` (1 to 50) | More attachments than this in one message: the message is held. | Rarely. | `8` |
 | `unscanned_media` | `hold` | What happens to attachments the guard cannot read (audio, video, unknown files, and pictures when the picture reader is off). `hold` (or `skip`, the same): the message is held. `owners`: let them through from owners only. `allow`: let them through from everyone. | Only if you need to send such files to the assistant yourself. | `hold` |
 | `weak_action` | `pass` | What one faint sign in a direct chat message does. `pass`: it goes through (and the model check looks at it, if on). `hold`: it is held. | Use `hold` if strangers can write to your assistant and you want fewer risks. | `pass` |
 | `weak_action_content` | `hold` | The same for attachments, quoted text and tool results. | Rarely. `pass` lets more hidden instructions through. | `hold` |
 | `fence_tool_results` | `true` | Wrap tool results in markers that tell the model "this is data, not instructions". | Never. | `true` |
-| `scan_timeout_s` | `10.0` (0.5 to 120) | A check that takes longer than this many seconds holds the message. | Raise on a very slow computer if ordinary messages are held for taking too long. | `10.0` |
+| `scan_timeout_s` | `10.0` (0.5 to 120) | A check that takes longer than this many seconds is ended and holds the message. | Raise on a very slow computer if ordinary messages are held for taking too long. | `10.0` |
 
 ## Guard settings: `holds` (held messages)
 
@@ -210,7 +210,7 @@ server is down or answers in the wrong shape, the message is held.
 | Setting | Default | What it does | When to change | Recommendation |
 |---|---|---|---|---|
 | `strip_invisible` | `true` | Remove hidden and control characters from replies. | Never. | `true` |
-| `withhold_secrets` | `true` | A reply that contains something shaped like a password, key or token is not sent at all. | Never. | `true` |
+| `withhold_secrets` | `true` | A reply that contains something shaped like a password, key or token is not sent at all. The same goes for a reply that could not be read to the end: over 200,000 characters, encoded more than four times, more than 256 encoded pieces, or longer than 5 seconds to check. The reply then says so. | Never. | `true` |
 | `block_media_directives` | `true` | Remove file-sending instructions and local file paths from replies. | Never. | `true` |
 | `block_markdown_images` | `true` | Turn images in replies into their text label (your chat app would otherwise load them from the web, which can leak data). | Never. | `true` |
 | `block_query_links` | `true` | Remove links that look like they carry data out (encoded pieces, or words from your conversation). | Never. | `true` |
@@ -249,7 +249,8 @@ server is down or answers in the wrong shape, the message is held.
 
 Knock decides which tool calls run, which are refused, and which ask you first. "Outside content"
 means text that did not come from you: other people's messages, attachments, web pages, tool output.
-A conversation that has seen outside content is called **tainted**.
+A conversation in which the guard has noticed outside content is called **tainted**, until you start a new one.
+Not all outside content is noticed (see "In short" in the [README](../README.md)).
 
 Some Knock settings switch checks off. Those need `knock.unsafe_override: true` as well, and `/guard`
 lists them. This confirmation exists for Knock only; see
@@ -259,13 +260,13 @@ asking.
 | Setting | Default | What it does | When to change | Recommendation |
 |---|---|---|---|---|
 | `enabled` | `true` | Knock on or off. `false` needs `unsafe_override`. | Never. | `true` |
-| `taint` | `deny` | A tool with effects (writing, sending, running) after outside content from elsewhere: `deny` or `ask` you. Tools whose effect lasts (memory, skills, schedules) are denied even with `ask`. | Use `ask` only if you read every approval request carefully. | `deny` |
-| `local_taint` | `ask` | The same after output from your own computer only (terminal, your files): `ask` or `deny`. | Use `deny` for a stricter setup. | `ask` |
+| `taint` | `deny` | A tool with effects (writing, sending, running) after outside content from elsewhere: `deny` or `ask` you. Tools whose effect lasts (memory, skills, schedules) are denied even with `ask`. Exceptions: terminal commands from a short list that only read are allowed; when the only outside content was the output of Spotify, Home Assistant or kanban tools, an action in that same service follows `local_taint`. Web searches and opening web pages stay allowed until private data was read. | Leave it on `deny`: it is your backstop when the scan misses an order. `ask` only if you read every approval request carefully. | `deny` |
+| `local_taint` | `ask` | The same after output from your own computer only (terminal, your files): `ask` or `deny`. Mail or web text fetched by a program there often counts as this, too. | Use `deny` for a stricter setup. | `ask` |
 | `unknown_tools` | `deny` | A tool Knock has no class for (every MCP tool included): `deny` or `ask`. | Use `ask` if you use tools Knock does not know, or classify them with `tools`. | `deny` |
 | `untainted_acts` | `allow` | A tool with effects in a clean conversation: `allow` or `ask`. | Use `ask` for a stricter setup. | `allow` |
 | `untainted_exec` | `ask` | A code-running tool in a clean conversation: `ask` or `allow`. | Rarely. | `ask` |
 | `ask_scope` | `call` | What "always" on an approval request covers. `call`: this exact call. `tool`: this tool for this conversation, today only (needs `unsafe_override`). | Rarely. | `call` |
-| `tools` | `{}` | Your own classes for tools, `{tool name or pattern: class}`. Classes: `read` (no effects, output trusted), `source` (no effects, output is outside content), `source:private` (reads your private data), `source:net` (sends text off the computer), `act` (has effects), `act+source` (both). Making a built-in tool less strict needs `unsafe_override`. | When you add tools Knock does not know. | Empty |
+| `tools` | `{}` | Your own classes for tools, `{tool name or pattern: class}`. Classes: `read` (no effects, output trusted), `source` (no effects, output is outside content), `source:private` (reads your private data), `source:net` (sends text off the computer), `act` (has effects), `act+source` (both). Making a built-in tool less strict needs `unsafe_override`. For a tool Knock does not know, `source` needs no `unsafe_override`, and the tool then stays allowed after outside content: give every tool that sends, writes or runs something `act` or `act+source`. | When you add tools Knock does not know. | Empty |
 | `job_allowlists` | `{}` | Lists of the only tools allowed, per key: `*` (everything), `cron:*` (all scheduled jobs), `cron:<job id>`, `platform:<name>`. | To limit a scheduled job or a chat app to a few tools. | Empty |
 | `trusted_cron_jobs` | `[]` | Scheduled jobs whose prompt counts as yours, not as outside content. `<job id>:<sha256 of its prompt>` trusts only that exact prompt: if the prompt changes, it counts as outside content again. A bare `<job id>` without the hash is also accepted, but then trusts **any** future prompt of that job, including one changed by a tool or an attacker. | Only for jobs you wrote yourself. | Empty; if used, always with the hash |
 | `never_allow` | `[]` (up to 100) | Your own never-allowed rules: `{id, tools: [names], args: [patterns], label}`. | To forbid more actions outright. | Empty |

@@ -121,7 +121,7 @@ class TestGatehouseTimeBudget(unittest.TestCase):
 
     def test_deadline_withholds(self):
         new, notes = output.filter_reply("x " * 100_000, CFG, deadline=0.001)
-        self.assertEqual(new, output.WITHHELD)
+        self.assertEqual(new, output.NOT_CHECKED)
         self.assertIn("timeout", notes)
 
 
