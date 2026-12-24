@@ -5,6 +5,9 @@ family, for planning and everyday personal help (calendar, messages, deadlines).
 **guard**, the part that lets an assistant read outside text (chat, email, attachments, web pages, tool
 output) while lowering the chance that the text takes control of it.
 
+Built with AI assistance: I decide what gets built and how it should behave, and AI tools help write and
+review the code. Every release has to pass the full test suite before it goes out.
+
 The guard is a plugin for [Hermes Agent](https://github.com/NousResearch/hermes-agent) (Nous Research, MIT
 licence). It has three parts:
 
