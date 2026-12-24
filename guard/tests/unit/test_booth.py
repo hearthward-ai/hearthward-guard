@@ -158,9 +158,18 @@ class TestHardLimit(Rig):
     def test_it_gets_no_keys(self):
         with self.bad("leaks"), mock.patch.dict(os.environ, {"MY_API_KEY": "k", "PYTHONPATH": str(HERE)}):
             env, args, path = json.loads(read("plant").notes[0])
-        self.assertLessEqual({k.upper() for k in env}, {"SYSTEMROOT", "LC_CTYPE"})
+        # the one name booth passes on, by system; off Windows Python itself adds LC_CTYPE when no language is set
+        self.assertLessEqual(set(env), {"SYSTEMROOT"} if os.name == "nt" else {"LD_LIBRARY_PATH", "LC_CTYPE"})
         self.assertEqual(args, [])
         self.assertFalse([p for p in path if "site-packages" in p or str(HERE) in p])
+
+    def test_one_name_is_passed_on_by_system(self):
+        given = {k: "x" for k in ("SYSTEMROOT", "LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONPATH", "PATH", "MY_API_KEY")}
+        for system, name in (("nt", "SYSTEMROOT"), ("posix", "LD_LIBRARY_PATH")):
+            with self.subTest(system):
+                with mock.patch.dict(os.environ, given, clear=True), mock.patch.object(os, "name", system):
+                    passed = booth._environment()
+                self.assertEqual(passed, {name: "x"})
 
 
 class TestSideBySide(Rig):

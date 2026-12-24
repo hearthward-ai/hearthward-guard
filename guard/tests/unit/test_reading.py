@@ -43,11 +43,56 @@ def in_source() -> dict:
     return {m: special((SOURCE / m).read_text(encoding="utf-8")) for m in MODULES}
 
 
+def spelled(form: str) -> str:
+    """A form from the list as THIS Python writes it: 3.10 says "for (a, b) in", later ones "for a, b in".
+    It is read as code and written again, so only the same code gets the same text; what is no code stays as it is."""
+    lead, code = re.fullmatch(r"(call: |in a loop: |while )?(.*)", form, re.S).groups("")
+    try:
+        [node] = ast.parse(code).body
+    except SyntaxError:
+        return form
+    return lead + ast.unparse(node.value if isinstance(node, ast.Expr) else node)
+
+
+def listed() -> dict:
+    out = json.loads(LIST.read_text(encoding="utf-8"))
+    for places in out.values():
+        for place, found in places.items():
+            if not place.startswith("patterns: "):           # those are pieces of patterns, not code
+                again = Counter()
+                for form, n in found.items():
+                    again[spelled(form)] += n
+                places[place] = dict(again)
+    return out
+
+
 class TestSource(unittest.TestCase):
     maxDiff = 4000
 
     def test_only_what_is_listed(self):
-        self.assertEqual(in_source(), json.loads(LIST.read_text(encoding="utf-8")))
+        self.assertEqual(in_source(), listed())
+
+    def test_the_list_is_the_same_for_every_python(self):
+        for body in ("return sum((n for _i, n in lst)) >= 4", "for x in t:\n        return [b for a, b in x]",
+                     "while any((b for a, b in t)):\n        pass", "return t.split(*[b for a, b in t], maxsplit=2)"):
+            [found] = forms(f"def f(t, lst):\n    {body}\n")["f"]
+            plain = found.replace("(_i, n)", "_i, n").replace("(a, b)", "a, b")
+            for form in (plain, plain.replace("_i, n", "(_i, n)").replace("a, b", "(a, b)")):
+                self.assertEqual(spelled(form), found)
+        for form in ("t[:4]", "Raise", "call: ?", "'a{0,5}b'"):
+            self.assertEqual(spelled(form), form)
+
+    def test_a_new_form_is_not_on_the_list(self):
+        name = "gatehouse/output.py"
+        real, known = (SOURCE / name).read_text(encoding="utf-8"), listed()[name]
+        self.assertEqual(special(real), known)
+        old = "sum(n for _i, n in lst) >= LINK_SMALL_TOTAL"
+        self.assertEqual(real.count(old), 1)
+        for planted in (real + "\n\ndef planted(t):\n    return t[:500]\n",
+                        real + "\n\ndef planted(t):\n    return [b for a, b in t if a < 500]\n",
+                        real.replace(old, old + " + 1"), real.replace(old, old.replace(">=", ">")),
+                        real.replace(old, old.replace("_i, n", "n, _i")), real.replace(old, f"({old} or {old})")):
+            self.assertNotEqual(special(planted), known, planted[-90:])
 
     def test_ways_to_stop_early_are_all_special(self):
         for line in ("return t[:500]", "return t[:n]", "return t[:self.most]", "return t.split()[:cap]", "return t[:4]",
