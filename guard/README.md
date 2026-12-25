@@ -3,6 +3,11 @@
 A Hermes Agent plugin that checks what reaches the model and what leaves it. It fails closed: when a check
 breaks off, the text is held. A trick that no rule knows still passes.
 
+> **The guard cannot fully protect itself or your passwords.** An assistant that may change files or run
+> commands can also change Hermes or its add-ons and so switch the guard off, and the reply filter misses many
+> passwords. Leave those tools off unless you need them (the [install guide](INSTALL.md#37-make-hermes-safer-before-it-goes-online) turns them off for chat apps only),
+> and keep passwords out of your chats with the assistant and out of files it can read.
+
 - **Threshold** checks inbound chat, quoted text, attachments, picture text and tool results for text
   aimed at the AI (rules, plus an optional tool-less model check).
 - **Holds** keep suspicious messages for the owner, who answers `follow <id>` or `ignore <id>`.

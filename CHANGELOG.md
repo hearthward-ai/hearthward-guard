@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Documentation only, no change to the code. The READMEs and the settings reference now say near the top that the guard cannot fully protect itself or your passwords: an assistant that may change files or run commands can switch it off, and the reply filter misses many passwords.
+
 ## 0.9.5 (2026-12-24)
 
 **What you will notice**

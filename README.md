@@ -5,6 +5,11 @@ family, for planning and everyday personal help (calendar, messages, deadlines).
 **guard**, the part that lets an assistant read outside text (chat, email, attachments, web pages, tool
 output) while lowering the chance that the text takes control of it.
 
+> **The guard cannot fully protect itself or your passwords.** An assistant that may change files or run
+> commands can also change Hermes or its add-ons and so switch the guard off, and the reply filter misses many
+> passwords. Leave those tools off unless you need them (the [install guide](guard/INSTALL.md#37-make-hermes-safer-before-it-goes-online) turns them off for chat apps only),
+> and keep passwords out of your chats with the assistant and out of files it can read.
+
 **In short:** the guard does not find every hidden order, and in its default setup it misses most of them. Your
 backstop is the setting `knock.taint: deny` (the default): once the guard has noticed that the assistant read text
 from other people or from the web, tools that send messages, change files or run code are refused for the rest of

@@ -44,8 +44,8 @@ The guard is a plugin (an add-on) for [Hermes Agent](https://github.com/NousRese
 AI assistant you run on your own computer and talk to through a chat app. The guard reads what comes
 in (your messages, other people's messages, attachments, pictures, web pages the assistant opens)
 and what goes out (the assistant's replies). When incoming text looks like it tries to give the AI
-orders, the guard **holds** it and asks you, the owner, what to do. It also removes secrets and
-data-carrying links from replies, and decides which tool actions may run.
+orders, the guard **holds** it and asks you, the owner, what to do. It also filters secrets and
+data-carrying links out of replies (it misses many passwords), and decides which tool actions may run.
 
 - **It is pre-release software for testers.** It was tested on one setup, mostly with stand-ins for
   the chat app. Expect rough edges.

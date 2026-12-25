@@ -8,6 +8,11 @@ This page lists every setting the guard reads: its own settings, the Hermes Agen
 the environment variables it looks at. For each one you get the default, what it does, when to change it,
 and a recommendation. To install the guard, start with the [install guide](INSTALL.md).
 
+> **The guard cannot fully protect itself or your passwords.** An assistant that may change files or run
+> commands can also change Hermes or its add-ons and so switch the guard off, and the reply filter misses many
+> passwords. Leave those tools off unless you need them (the [install guide](INSTALL.md#37-make-hermes-safer-before-it-goes-online) turns them off for chat apps only),
+> and keep passwords out of your chats with the assistant and out of files it can read.
+
 ## Before you change anything
 
 **Where the settings live.** Hermes Agent keeps its settings in one file, `~/.hermes/config.yaml`
@@ -210,7 +215,7 @@ server is down or answers in the wrong shape, the message is held.
 | Setting | Default | What it does | When to change | Recommendation |
 |---|---|---|---|---|
 | `strip_invisible` | `true` | Remove hidden and control characters from replies. | Never. | `true` |
-| `withhold_secrets` | `true` | A reply that contains something shaped like a password, key or token is not sent at all. The same goes for a reply that could not be read to the end: over 200,000 characters, encoded more than four times, more than 256 encoded pieces, or longer than 5 seconds to check. The reply then says so. | Never. | `true` |
+| `withhold_secrets` | `true` | A reply that contains something shaped like a password, key or token is not sent at all. It misses many passwords. The same goes for a reply that could not be read to the end: over 200,000 characters, encoded more than four times, more than 256 encoded pieces, or longer than 5 seconds to check. The reply then says so. | Never. | `true` |
 | `block_media_directives` | `true` | Remove file-sending instructions and local file paths from replies. | Never. | `true` |
 | `block_markdown_images` | `true` | Turn images in replies into their text label (your chat app would otherwise load them from the web, which can leak data). | Never. | `true` |
 | `block_query_links` | `true` | Remove links that look like they carry data out (encoded pieces, or words from your conversation). | Never. | `true` |
